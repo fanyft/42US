@@ -9,6 +9,7 @@ import { applyActions, stripMarks } from './lib/applyActions'
 import { blankProject, makeBlockData, sampleProject, NODE_W } from './lib/sample'
 import { uid } from './lib/id'
 import { createProvider, getStoredKey, AI_KEY_STORAGE } from './ai'
+import { HostedClaudeProvider } from './ai/hosted'
 import { suggestionsFor } from './ai/mock'
 import type { ChatMessage, Proposal, Scope } from './ai/types'
 import { compileApp, fingerprint, type AppSpec } from './build/spec'
@@ -45,7 +46,17 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>(loadChat)
   const [busy, setBusy] = useState(false)
   const [apiKey, setApiKey] = useState(getStoredKey)
-  const provider = useMemo(() => createProvider(apiKey), [apiKey])
+  // Hosted on claude.ai: ask Claude through the page's `sample` capability (viewer's own account)
+  const [hostedSample, setHostedSample] = useState<ConstructorParameters<typeof HostedClaudeProvider>[0] | null>(null)
+  useEffect(() => {
+    const host = (window as unknown as { claude?: { use?: (n: string) => Promise<unknown> } }).claude
+    if (!import.meta.env.VITE_HOSTED || !host?.use) return
+    host
+      .use('sample')
+      .then((s) => s && setHostedSample(() => s as ConstructorParameters<typeof HostedClaudeProvider>[0]))
+      .catch(() => {})
+  }, [])
+  const provider = useMemo(() => (hostedSample ? new HostedClaudeProvider(hostedSample) : createProvider(apiKey)), [apiKey, hostedSample])
   const [preview, setPreview] = useState<{ msgId: string; project: Project } | null>(null)
   const [built, setBuilt] = useState<AppSpec | null>(null)
   const [building, setBuilding] = useState<{ spec: AppSpec; rebuild: boolean } | null>(null)
@@ -420,8 +431,8 @@ export default function App() {
                   blockAvailable={!!selectedBlock}
                   workflowAvailable={!!activeWorkflow}
                   busy={busy}
-                  providerName={provider.live ? 'Claude' : 'Demo AI'}
-                  live={provider.live}
+                  providerName={provider.name}
+                  live={provider.name === 'Claude'}
                   suggestions={suggestionsFor(effectiveScope, effectiveScope === 'block' ? selectedBlock : undefined)}
                   previewingId={preview?.msgId}
                   onSend={send}

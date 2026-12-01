@@ -65,7 +65,7 @@ const RESPONSE_SCHEMA = {
   },
 }
 
-const SYSTEM = `You are the AI assistant inside a visual app builder. Business users describe an application as a flowchart of blocks with plain-language instructions; another AI later builds the app from it. You help them create and change the flowchart.
+export const SYSTEM = `You are the AI assistant inside a visual app builder. Business users describe an application as a flowchart of blocks with plain-language instructions; another AI later builds the app from it. You help them create and change the flowchart.
 
 Block types: document (files/data coming in), process (what the app does with information), output (a file or result produced; field "format": PDF|Word|Excel|CSV|HTML|Other), connector (another app/service/MCP; field "tool"), ui (a page or screen; fields "displays", "actions", "design"), decision (a branch; field "paths"). Other optional fields: document "example"; process "uses", "produces"; all types "notes".
 
@@ -79,7 +79,7 @@ How to respond:
 - Action fields: addBlock(ref, block_type, name, instructions, considerations?, fields?, near?); updateBlock(id, any of name/instructions/considerations/fields — only include what changes; instructions replace the old text entirely, so include the old text if you are adding to it); deleteBlock(id); duplicateBlock(id, ref); connect(source, target, label?); disconnect(source, target); addHeading(ref, text, for_refs); rearrange(ids); updateAppInstructions(text, mode append|replace); renameApp(name). Set every unused field to null.
 - "suggestions": 0-3 short follow-up requests the user might send next.`
 
-function serialize(project: Project, req?: Pick<AIRequest, 'scope' | 'selectedId'>) {
+export function serialize(project: Project, req?: Pick<AIRequest, 'scope' | 'selectedId'>) {
   const workflows = getWorkflows(project)
   return JSON.stringify(
     {
@@ -103,7 +103,7 @@ function serialize(project: Project, req?: Pick<AIRequest, 'scope' | 'selectedId
   )
 }
 
-interface RawAction {
+export interface RawAction {
   kind: (typeof KINDS)[number]
   ref: string | null
   id: string | null
@@ -122,7 +122,7 @@ interface RawAction {
   for_refs: string[] | null
 }
 
-function toAction(a: RawAction): AIAction | null {
+export function toAction(a: RawAction): AIAction | null {
   const fields = a.fields ? Object.fromEntries(a.fields.map((f) => [f.key, f.value])) : undefined
   const v = <T,>(x: T | null) => (x === null ? undefined : x)
   switch (a.kind) {
