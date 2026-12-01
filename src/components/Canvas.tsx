@@ -37,6 +37,7 @@ interface Props {
   onDropBlock: (type: BlockType | 'heading', pos: { x: number; y: number }) => void
   onNodeDragStart: () => void
   onPaneClick: () => void
+  onNodeClick?: (id: string) => void
   onLoadSample: () => void
   onAskAI: () => void
   onApplyPreview: () => void
@@ -96,6 +97,7 @@ export default function Canvas(p: Props) {
         onConnect={p.onConnect}
         onNodeDragStart={p.onNodeDragStart}
         onPaneClick={p.onPaneClick}
+        onNodeClick={(_, n) => p.onNodeClick?.(n.id)}
         nodesDraggable={!p.previewing}
         nodesConnectable={!p.previewing}
         elementsSelectable={!p.previewing}
@@ -113,6 +115,7 @@ export default function Canvas(p: Props) {
         <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="#cfd5df" />
         <Controls showInteractive={false} position="bottom-left" />
         <MiniMap
+          className="!hidden md:!block"
           pannable
           zoomable
           position="bottom-right"
@@ -123,10 +126,10 @@ export default function Canvas(p: Props) {
         />
         {p.previewing && (
           <Panel position="top-center">
-            <div className="flex animate-fade-in items-center gap-3 rounded-2xl border border-indigo-200 bg-white/95 py-2 pl-4 pr-2 shadow-pop backdrop-blur">
+            <div className="flex max-w-[calc(100vw-32px)] animate-fade-in flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border border-indigo-200 bg-white/95 py-2 pl-4 pr-2 shadow-pop backdrop-blur">
               <Eye size={16} className="text-indigo-500" />
               <span className="text-[13px] font-medium text-slate-700">Previewing AI changes</span>
-              <span className="flex items-center gap-2 text-[11px] text-slate-500">
+              <span className="hidden items-center gap-2 text-[11px] text-slate-500 sm:flex">
                 <Dot c="#22c55e" /> new <Dot c="#6366f1" /> changed <Dot c="#ef4444" /> removed
               </span>
               <button onClick={p.onCancelPreview} className="rounded-lg px-3 py-1.5 text-[12.5px] font-medium text-slate-600 hover:bg-slate-100">
@@ -142,7 +145,7 @@ export default function Canvas(p: Props) {
 
       {empty && !p.previewing && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="pointer-events-auto w-[420px] animate-fade-in rounded-3xl border border-slate-200 bg-white/90 p-7 text-center shadow-pop backdrop-blur">
+          <div className="pointer-events-auto w-[min(420px,calc(100%-32px))] animate-fade-in rounded-3xl border border-slate-200 bg-white/90 p-7 text-center shadow-pop backdrop-blur">
             <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
               <MousePointerClick size={20} />
             </div>

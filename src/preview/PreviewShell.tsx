@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ArrowLeft, Hammer, Info, Lock, Monitor, Tablet, Workflow } from 'lucide-react'
 import type { AppSpec } from '../build/spec'
 import GeneratedApp from './GeneratedApp'
+import { useIsMobile } from '../lib/useIsMobile'
 
 interface Props {
   spec: AppSpec
@@ -13,27 +14,28 @@ interface Props {
 export default function PreviewShell({ spec, stale, onBack, onRebuild }: Props) {
   const [device, setDevice] = useState<'desktop' | 'tablet'>('desktop')
   const [info, setInfo] = useState(false)
+  const mobile = useIsMobile()
   const slug = spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
   return (
     <div className="flex h-full flex-col bg-[#eceef3]">
-      <header className="z-20 flex h-14 shrink-0 items-center gap-3 border-b border-slate-200/80 bg-white px-4">
-        <button onClick={onBack} className="flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-[13px] font-medium text-slate-700 hover:bg-slate-50">
-          <ArrowLeft size={15} /> Back to flowchart
+      <header className="z-20 flex h-14 shrink-0 items-center gap-2 border-b border-slate-200/80 bg-white px-3 md:gap-3 md:px-4">
+        <button onClick={onBack} title="Back to flowchart" className="flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 px-2.5 py-1.5 text-[13px] font-medium text-slate-700 hover:bg-slate-50">
+          <ArrowLeft size={15} /> {mobile ? 'Flowchart' : 'Back to flowchart'}
         </button>
-        <span className="h-6 w-px bg-slate-200" />
-        <div>
-          <div className="text-[14px] font-semibold text-slate-900">{spec.name}</div>
-          <div className="text-[11.5px] text-slate-500">
+        <span className="hidden h-6 w-px bg-slate-200 md:block" />
+        <div className="min-w-0 flex-1 md:flex-none">
+          <div className="truncate text-[14px] font-semibold text-slate-900">{spec.name}</div>
+          <div className="hidden text-[11.5px] text-slate-500 md:block">
             Preview · built {new Date(spec.builtAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {spec.counts.workflows} workflow{spec.counts.workflows === 1 ? '' : 's'} · {spec.counts.pages} pages
           </div>
         </div>
-        {stale && (
+        {stale && !mobile && (
           <span className="flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-[12px] font-medium text-amber-700">
             <Workflow size={13} /> Flowchart changed since this build
           </span>
         )}
-        <div className="ml-auto flex items-center gap-2">
-          <div className="relative">
+        <div className="flex items-center gap-2 md:ml-auto">
+          <div className="relative hidden md:block">
             <button onClick={() => setInfo((v) => !v)} className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-100">
               <Info size={15} /> Build notes
             </button>
@@ -61,7 +63,7 @@ export default function PreviewShell({ spec, stale, onBack, onRebuild }: Props) 
               </div>
             )}
           </div>
-          <div className="flex rounded-xl bg-slate-100 p-1">
+          <div className="hidden rounded-xl bg-slate-100 p-1 md:flex">
             {(['desktop', 'tablet'] as const).map((d) => (
               <button key={d} onClick={() => setDevice(d)} className={`rounded-lg px-2 py-1 ${device === d ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500'}`} title={d}>
                 {d === 'desktop' ? <Monitor size={15} /> : <Tablet size={15} />}
@@ -70,18 +72,18 @@ export default function PreviewShell({ spec, stale, onBack, onRebuild }: Props) 
           </div>
           <button
             onClick={onRebuild}
-            className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-[13.5px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(79,70,229,.7)] hover:brightness-110"
+            className="flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 md:px-4 text-[13.5px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(79,70,229,.7)] hover:brightness-110"
           >
-            <Hammer size={16} /> Rebuild App
+            <Hammer size={16} /> {mobile ? 'Rebuild' : 'Rebuild App'}
           </button>
         </div>
       </header>
-      <div className="flex min-h-0 flex-1 justify-center p-5">
+      <div className="flex min-h-0 flex-1 justify-center md:p-5">
         <div
-          className="flex min-h-0 w-full flex-col overflow-hidden rounded-2xl border border-slate-300/70 bg-white shadow-[0_20px_50px_-20px_rgba(15,23,42,.35)] transition-[max-width] duration-300"
+          className="flex min-h-0 w-full flex-col overflow-hidden bg-white transition-[max-width] duration-300 md:rounded-2xl md:border md:border-slate-300/70 md:shadow-[0_20px_50px_-20px_rgba(15,23,42,.35)]"
           style={{ maxWidth: device === 'desktop' ? 1440 : 900 }}
         >
-          <div className="flex h-9 shrink-0 items-center gap-3 border-b border-slate-200 bg-slate-50 px-3">
+          <div className="hidden h-9 shrink-0 items-center gap-3 border-b border-slate-200 bg-slate-50 px-3 md:flex">
             <span className="flex gap-1.5">
               <i className="h-2.5 w-2.5 rounded-full bg-[#ff5f57]" />
               <i className="h-2.5 w-2.5 rounded-full bg-[#febc2e]" />

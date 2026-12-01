@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { addEdge, useReactFlow, type Connection, type EdgeChangeset, type NodeChangeset } from '@xyflow/react'
-import { SlidersHorizontal, Sparkles } from 'lucide-react'
+import { Blocks, ChevronDown, Network, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { useIsMobile } from './lib/useIsMobile'
 import type { AppEdge, AppNode, BlockNode, BlockType, HeadingNode, Project } from './types'
 import { isBlock } from './types'
 import { useProject } from './state/useProject'
@@ -63,6 +64,8 @@ export default function App() {
   const [instrOpen, setInstrOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusKey, setFocusKey] = useState(0)
+  const isMobile = useIsMobile()
+  const [sheet, setSheet] = useState<'none' | 'blocks' | 'panel'>('none')
 
   useEffect(() => {
     try {
@@ -192,6 +195,7 @@ export default function App() {
       selectNode(id)
       setTab('assistant')
       setScope('block')
+      setSheet('panel')
       setFocusKey((k) => k + 1)
     },
     [selectNode],
@@ -226,10 +230,10 @@ export default function App() {
       }))
       if (focus.length) {
         const ids = focusIds(res.project, focus)
-        setTimeout(() => rf.fitView({ nodes: ids.map((id) => ({ id })), padding: '48px', duration: 500, maxZoom: 0.95 }), 80)
+        setTimeout(() => rf.fitView({ nodes: ids.map((id) => ({ id })), padding: '48px', duration: 500, maxZoom: 0.95, minZoom: isMobile ? 0.5 : undefined }), 80)
       }
     },
-    [project, store, rf],
+    [project, store, rf, isMobile],
   )
 
   const send = async (text: string) => {
@@ -262,6 +266,7 @@ export default function App() {
     setTimeout(() => (askingAI.current = false), 250)
     applyProposal(msg.proposal)
     setStatus(id, 'applied')
+    if (isMobile) setSheet('none')
   }
   const onCancel = (id: string) => {
     if (preview?.msgId === id) setPreview(null)
@@ -273,9 +278,10 @@ export default function App() {
     if (!msg?.proposal) return
     const res = applyActions(stripMarks(project), msg.proposal.actions, true)
     setPreview({ msgId: id, project: res.project })
+    if (isMobile) setSheet('none')
     const changed = [...res.newIds, ...res.touchedIds, ...res.deletedIds]
     const ids = changed.length ? focusIds(res.project, changed) : res.project.nodes.map((n) => n.id)
-    setTimeout(() => rf.fitView({ nodes: ids.map((nid) => ({ id: nid })), padding: '48px', duration: 450, maxZoom: 0.95 }), 80)
+    setTimeout(() => rf.fitView({ nodes: ids.map((nid) => ({ id: nid })), padding: '48px', duration: 450, maxZoom: 0.95, minZoom: isMobile ? 0.5 : undefined }), 80)
   }
 
   function scopeTitle() {
@@ -306,6 +312,15 @@ export default function App() {
     })
     setView('preview')
   }, [])
+
+  // On a phone, open on the start of the first workflow at a readable zoom instead of fitting everything
+  const mobileFitDone = useRef(false)
+  useEffect(() => {
+    if (!isMobile || mobileFitDone.current) return
+    mobileFitDone.current = true
+    const first = workflows[0]?.ordered.slice(0, 2).map((b) => ({ id: b.id }))
+    if (first?.length) setTimeout(() => rf.fitView({ nodes: first, padding: '24px', maxZoom: 0.9 }), 120)
+  }, [isMobile, workflows, rf])
 
   /* ------------------------- keyboard ------------------------- */
   useEffect(() => {
@@ -360,9 +375,27 @@ export default function App() {
           }}
           onSettings={() => setSettingsOpen(true)}
           live={provider.live}
+          compact={isMobile}
         />
-        <div className="flex min-h-0 flex-1">
-          <BlockLibrary workflows={workflows} activeWorkflowId={activeWorkflow?.id} onAdd={(t) => addNode(t)} onFocusWorkflow={focusWorkflow} />
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          {isMobile && sheet !== 'none' && <div className="absolute inset-0 z-20 bg-slate-900/25" onClick={() => setSheet('none')} />}
+          <div className={isMobile ? `absolute inset-y-0 left-0 z-30 flex shadow-pop transition-transform duration-200 ${sheet === 'blocks' ? 'translate-x-0' : '-translate-x-full'}` : 'flex'}>
+            <BlockLibrary
+              workflows={workflows}
+              activeWorkflowId={activeWorkflow?.id}
+              onAdd={(t) => {
+                addNode(t)
+                if (isMobile) {
+                  setTab('properties')
+                  setSheet('panel')
+                }
+              }}
+              onFocusWorkflow={(w) => {
+                focusWorkflow(w)
+                setSheet('none')
+              }}
+            />
+          </div>
           <div ref={canvasWrap} className="relative min-w-0 flex-1">
             <CanvasActionsContext.Provider value={canvasActions}>
               <Canvas
@@ -375,12 +408,20 @@ export default function App() {
                 onDropBlock={(t, pos) => addNode(t, pos)}
                 onNodeDragStart={store.checkpoint}
                 onPaneClick={() => {}}
+                onNodeClick={(id) => {
+                  if (!isMobile || preview) return
+                  if (project.nodes.find((n) => n.id === id)?.type === 'block') {
+                    setTab('properties')
+                    setSheet('panel')
+                  }
+                }}
                 onLoadSample={() => {
                   store.replace(sampleProject())
                   setTimeout(() => rf.fitView({ padding: '48px', duration: 400, maxZoom: 1 }), 60)
                 }}
                 onAskAI={() => {
                   setTab('assistant')
+                  setSheet('panel')
                   setFocusKey((k) => k + 1)
                 }}
                 onApplyPreview={() => preview && onApply(preview.msgId)}
@@ -388,7 +429,18 @@ export default function App() {
               />
             </CanvasActionsContext.Provider>
           </div>
-          <aside className="flex w-[384px] shrink-0 flex-col border-l border-slate-200/80 bg-white">
+          <aside
+            className={
+              isMobile
+                ? `absolute inset-x-0 bottom-0 z-30 flex h-[82%] flex-col rounded-t-3xl bg-white shadow-[0_-12px_40px_-12px_rgba(15,23,42,.35)] transition-transform duration-200 ${sheet === 'panel' ? 'translate-y-0' : 'translate-y-full'}`
+                : 'flex w-[384px] shrink-0 flex-col border-l border-slate-200/80 bg-white'
+            }
+          >
+            {isMobile && (
+              <button onClick={() => setSheet('none')} className="mx-auto mt-2 flex h-5 w-16 items-start justify-center" aria-label="Close panel">
+                <span className="h-1.5 w-10 rounded-full bg-slate-300" />
+              </button>
+            )}
             <div className="flex gap-1 border-b border-slate-100 px-3 pt-2.5">
               <TabBtn active={tab === 'properties'} onClick={() => setTab('properties')} icon={<SlidersHorizontal size={14} />}>
                 Properties
@@ -397,6 +449,11 @@ export default function App() {
                 AI Assistant
                 {messages.some((m) => m.status === 'pending') && <span className="ml-1 h-1.5 w-1.5 rounded-full bg-indigo-500" />}
               </TabBtn>
+              {isMobile && (
+                <button onClick={() => setSheet('none')} className="ml-auto mb-1.5 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" aria-label="Show canvas">
+                  <ChevronDown size={18} />
+                </button>
+              )}
             </div>
             <div className="min-h-0 flex-1">
               {tab === 'properties' ? (
@@ -449,6 +506,38 @@ export default function App() {
             </div>
           </aside>
         </div>
+        {isMobile && (
+          <nav className="flex shrink-0 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom,0px)]">
+            {(
+              [
+                ['blocks', 'Blocks', Blocks],
+                ['canvas', 'Canvas', Network],
+                ['properties', 'Properties', SlidersHorizontal],
+                ['assistant', 'AI', Sparkles],
+              ] as const
+            ).map(([key, label, Icon]) => {
+              const active =
+                key === 'blocks' ? sheet === 'blocks' : key === 'canvas' ? sheet === 'none' : sheet === 'panel' && tab === key
+              return (
+                <button
+                  key={key}
+                  onClick={() => {
+                    if (key === 'blocks') setSheet(sheet === 'blocks' ? 'none' : 'blocks')
+                    else if (key === 'canvas') setSheet('none')
+                    else {
+                      setTab(key)
+                      setSheet('panel')
+                    }
+                  }}
+                  className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] font-medium ${active ? 'text-indigo-600' : 'text-slate-500'}`}
+                >
+                  <Icon size={19} />
+                  {label}
+                </button>
+              )
+            })}
+          </nav>
+        )}
       </div>
 
       {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onRebuild={build} />}

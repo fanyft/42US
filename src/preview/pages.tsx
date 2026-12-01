@@ -28,12 +28,12 @@ import { firstResultPage, uploadPage, useApp } from './state'
 
 export function PageHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
   return (
-    <div className="mb-6 flex items-start gap-6">
+    <div className="mb-6 flex flex-col gap-3 md:flex-row md:items-start md:gap-6">
       <div className="min-w-0 flex-1">
-        <h1 className="text-[22px] font-semibold tracking-tight text-slate-900">{title}</h1>
+        <h1 className="text-[20px] font-semibold tracking-tight text-slate-900 md:text-[22px]">{title}</h1>
         {description && <p className="mt-1 max-w-2xl text-[13.5px] leading-relaxed text-slate-500">{description}</p>}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>
   )
 }
@@ -182,7 +182,7 @@ export function UploadPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
         </div>
       )}
 
-      <div className="mt-6 flex items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-4">
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-4 md:px-5">
         <div className="text-[13px] text-slate-600">
           {wf.processes.length ? (
             <>
@@ -247,14 +247,14 @@ export function ReviewPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
       {s.status !== 'done' ? (
         <EmptyRun wf={wf} />
       ) : (
-        <div className={`grid gap-5 ${split ? 'grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]' : 'grid-cols-1'}`}>
+        <div className={`grid grid-cols-1 gap-5 ${split ? 'lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]' : ''}`}>
           {split && (
-            <div className="sticky top-0 h-[calc(100vh-190px)] min-h-[460px] overflow-hidden rounded-2xl border border-slate-200 bg-slate-100">
+            <div className="h-[420px] overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 lg:sticky lg:top-0 lg:h-[calc(100vh-190px)] lg:min-h-[460px]">
               <div className="flex items-center gap-2 border-b border-slate-200 bg-white px-4 py-2.5 text-[12.5px] text-slate-600">
                 <FileText size={14} /> {s.files[0] ?? meta.fileNames[0]}
                 <span className="ml-auto text-slate-400">Page 3 of 24</span>
               </div>
-              <div className="h-full overflow-y-auto p-5 pb-16">
+              <div className="h-full overflow-auto p-3 pb-16 md:p-5">
                 <DocumentViewer wf={wf} items={reviewable} activeId={active} onPick={setActive} />
               </div>
             </div>
@@ -398,7 +398,7 @@ function DocumentViewer({ wf, items, activeId, onPick }: { wf: SpecWorkflow; ite
       ['Prepaid expenses', '209,500', '187,100'],
     ]
     return (
-      <div className="mx-auto max-w-[520px] rounded-md bg-white px-10 py-9 font-serif text-[12px] text-slate-800 shadow-md">
+      <div className="mx-auto min-w-[300px] max-w-[520px] rounded-md bg-white px-4 py-6 font-serif md:px-10 md:py-9 text-[12px] text-slate-800 shadow-md">
         <div className="text-center">
           <div className="text-[13px] font-bold uppercase tracking-wide">Northwind Traders, Inc.</div>
           <div className="mt-0.5 font-semibold">Consolidated Balance Sheet</div>
@@ -487,7 +487,7 @@ function DocumentViewer({ wf, items, activeId, onPick }: { wf: SpecWorkflow; ite
   }
   // Generic document mock with highlights mapped to items
   return (
-    <div className="mx-auto max-w-[520px] rounded-md bg-white px-9 py-8 shadow-md">
+    <div className="mx-auto max-w-[520px] rounded-md bg-white px-5 py-6 shadow-md md:px-9 md:py-8">
       <div className="h-3 w-40 rounded bg-slate-300" />
       <div className="mt-2 h-2 w-24 rounded bg-slate-200" />
       {items.slice(0, 6).map((it, i) => (
@@ -531,7 +531,7 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
         <EmptyRun wf={wf} />
       ) : (
         <>
-          <div className="grid grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {[
               ['Files processed', s.files.length],
               [wf.domain === 'tb' ? 'Accounts analyzed' : 'Items reviewed', s.items.length],
@@ -540,11 +540,11 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
             ].map(([k, v]) => (
               <div key={k as string} className="rounded-2xl border border-slate-200 bg-white p-4">
                 <div className="text-[12px] font-medium text-slate-500">{k}</div>
-                <div className="mt-1 text-[26px] font-semibold tracking-tight text-slate-900">{v}</div>
+                <div className="mt-1 text-[22px] font-semibold tracking-tight text-slate-900 md:text-[26px]">{v}</div>
               </div>
             ))}
           </div>
-          <div className="mt-4 grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] gap-4">
+          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="text-[13.5px] font-semibold text-slate-800">{wf.domain === 'tb' ? 'Largest movements vs prior year' : `${meta.itemNoun[0].toUpperCase()}${meta.itemNoun.slice(1)}s by type`}</div>
               <div className="mt-4 space-y-2.5">
@@ -578,8 +578,8 @@ export function ItemsTable({ wf, items, compact }: { wf: SpecWorkflow; items: It
   const [editing, setEditing] = useState<string>()
   const [draft, setDraft] = useState('')
   return (
-    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-      <table className="w-full text-[12.5px]">
+    <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+      <table className="w-full min-w-[520px] text-[12.5px]">
         <thead className="bg-slate-50 text-[11.5px] font-semibold text-slate-500">
           <tr>
             {cols.map((c) => (
@@ -689,7 +689,7 @@ export function GenericPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) 
         }
       />
       {page.block?.fields.displays && (
-        <div className="mb-4 grid grid-cols-3 gap-3">
+        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3">
           {page.block.fields.displays
             .split(/[,;]/)
             .map((d) => d.trim())
@@ -746,7 +746,7 @@ function OutputCard({ o, ready, done, busy, sub, onGenerate, onDownload, accent 
   const fmt = o.fields.format || 'PDF'
   const xl = fmt === 'Excel' || fmt === 'CSV'
   return (
-    <div className="flex items-center gap-4 rounded-2xl border border-slate-200 bg-white p-4">
+    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 md:flex-nowrap md:gap-4">
       <span className={`flex h-11 w-11 items-center justify-center rounded-xl ${xl ? 'bg-green-50 text-green-700' : fmt === 'Word' ? 'bg-blue-50 text-blue-700' : 'bg-red-50 text-red-600'}`}>
         {xl ? <FileSpreadsheet size={20} /> : <FileText size={20} />}
       </span>

@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   ListChecks,
   Loader2,
+  Menu,
   Paperclip,
   Search,
   Send,
@@ -48,6 +49,11 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
   const [toasts, setToasts] = useState<{ id: number; msg: string }[]>([])
   const [connected, setConnected] = useState<Record<string, boolean>>({})
   const [generating, setGenerating] = useState<Record<string, boolean>>({})
+  const [navOpen, setNavOpen] = useState(false)
+  const navigate = useCallback((r: Route) => {
+    setRoute(r)
+    setNavOpen(false)
+  }, [])
 
   const toast = useCallback((msg: string) => {
     const id = Date.now() + Math.random()
@@ -89,7 +95,7 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
       spec,
       state,
       route,
-      go: setRoute,
+      go: navigate,
       generating,
       toast,
       addFiles: (wfId, files) => files.length && patch(wfId, (s) => ({ ...s, files: [...new Set([...s.files, ...files])], status: s.status === 'done' ? 'done' : 'ready' })),
@@ -133,7 +139,7 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
       send: (wf, c) => withConnection(c.fields.tool || c.name, () => setModal({ kind: 'send', wf, connector: c })),
       browse: (wf, c) => withConnection(c.fields.tool || c.name, () => setModal({ kind: 'browse', wf, connector: c, picked: [] })),
     }),
-    [spec, state, route, generating, toast, patch, withConnection],
+    [spec, state, route, generating, toast, patch, withConnection, navigate],
   )
 
   const currentWf =
@@ -150,7 +156,8 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
     <AppContext.Provider value={ctx}>
       <div className="relative flex h-full overflow-hidden bg-[#f7f8fa] text-slate-900">
         {/* Sidebar */}
-        <aside className="flex w-[232px] shrink-0 flex-col border-r border-slate-200 bg-white">
+        {navOpen && <div className="absolute inset-0 z-20 bg-slate-900/25 md:hidden" onClick={() => setNavOpen(false)} />}
+        <aside className={`absolute inset-y-0 left-0 z-30 flex w-[248px] shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 md:static md:w-[232px] md:translate-x-0 ${navOpen ? 'translate-x-0 shadow-pop' : '-translate-x-full'}`}>
           <div className="flex items-center gap-2.5 px-4 py-4">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg text-[12px] font-bold text-white" style={{ background: spec.accent }}>
               {initials || 'A'}
@@ -158,7 +165,7 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
             <span className="line-clamp-2 text-[13.5px] font-semibold leading-tight">{spec.name}</span>
           </div>
           <nav className="scroll-thin flex-1 overflow-y-auto px-2.5 pb-4">
-            <NavItem icon={Home} label="Home" active={route.kind === 'home'} onClick={() => setRoute({ kind: 'home' })} accent={spec.accent} soft={spec.accentSoft} />
+            <NavItem icon={Home} label="Home" active={route.kind === 'home'} onClick={() => navigate({ kind: 'home' })} accent={spec.accent} soft={spec.accentSoft} />
             {spec.workflows.map((w) => (
               <div key={w.id} className="mt-4">
                 <div className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[.1em] text-slate-400">{w.name}</div>
@@ -168,7 +175,7 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
                     icon={kindIcon[p.kind]}
                     label={p.name}
                     active={route.kind === 'page' && route.pageId === p.id}
-                    onClick={() => setRoute({ kind: 'page', pageId: p.id })}
+                    onClick={() => navigate({ kind: 'page', pageId: p.id })}
                     accent={spec.accent}
                     soft={spec.accentSoft}
                     badge={p.kind !== 'upload' && state[w.id].status === 'done' ? state[w.id].items.filter((i) => i.status === 'open').length : undefined}
@@ -179,7 +186,7 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
                     icon={Download}
                     label="Outputs"
                     active={route.kind === 'outputs' && route.wfId === w.id}
-                    onClick={() => setRoute({ kind: 'outputs', wfId: w.id })}
+                    onClick={() => navigate({ kind: 'outputs', wfId: w.id })}
                     accent={spec.accent}
                     soft={spec.accentSoft}
                   />
@@ -198,8 +205,11 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
 
         {/* Main */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-14 shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-6">
-            <div className="text-[12.5px] text-slate-400">
+          <div className="flex h-14 shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-4 md:px-6">
+            <button onClick={() => setNavOpen(true)} className="-ml-1 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 md:hidden" aria-label="Open menu">
+              <Menu size={20} />
+            </button>
+            <div className="min-w-0 truncate text-[12.5px] text-slate-400">
               {currentWf ? (
                 <>
                   {currentWf.name} <span className="mx-1">/</span>
@@ -209,14 +219,14 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
                 <span className="font-medium text-slate-700">Home</span>
               )}
             </div>
-            <div className="ml-auto flex w-64 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[12.5px] text-slate-400">
+            <div className="ml-auto hidden w-64 items-center gap-2 rounded-lg md:flex border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[12.5px] text-slate-400">
               <Search size={14} /> Search…
             </div>
-            <button className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100" onClick={() => toast('No new notifications')}>
+            <button className="relative ml-auto rounded-lg p-2 text-slate-500 hover:bg-slate-100 md:ml-0" onClick={() => toast('No new notifications')}>
               <Bell size={16} />
             </button>
           </div>
-          <main className="scroll-thin flex-1 overflow-y-auto px-8 py-7">
+          <main className="scroll-thin flex-1 overflow-y-auto px-4 py-5 md:px-8 md:py-7">
             {route.kind === 'home' && <HomePage />}
             {currentWf && currentPage?.kind === 'upload' && <UploadPage page={currentPage} wf={currentWf} />}
             {currentWf && currentPage?.kind === 'review' && <ReviewPage page={currentPage} wf={currentWf} />}
@@ -259,13 +269,13 @@ function HomePage() {
   const { spec, state, go } = useAppCtx()
   return (
     <div className="mx-auto max-w-5xl">
-      <div className="rounded-3xl p-7 text-white" style={{ background: `linear-gradient(135deg, ${spec.accent}, ${spec.accent}d9)` }}>
+      <div className="rounded-3xl p-5 text-white md:p-7" style={{ background: `linear-gradient(135deg, ${spec.accent}, ${spec.accent}d9)` }}>
         <div className="text-[12.5px] font-medium text-white/70">Welcome back, Alex</div>
-        <h1 className="mt-1 text-[26px] font-semibold tracking-tight">{spec.name}</h1>
+        <h1 className="mt-1 text-[22px] font-semibold leading-tight tracking-tight md:text-[26px]">{spec.name}</h1>
         <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-white/85">{spec.purpose}</p>
       </div>
       <h2 className="mb-3 mt-7 text-[13px] font-semibold uppercase tracking-[.08em] text-slate-400">What would you like to do?</h2>
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {spec.workflows.map((w) => {
           const s = state[w.id]
           const start = uploadPage(w) ?? w.pages[0]
