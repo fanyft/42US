@@ -1,0 +1,167 @@
+import type { Item } from './sampleData'
+
+/** Generates small, real files for the preview's output actions. */
+
+const ascii = (s: string) =>
+  s
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[—–]/g, '-')
+    .replace(/→/g, '->')
+    .replace(/[·•]/g, '-')
+    .replace(/×/g, 'x')
+    .replace(/[^\x20-\x7e]/g, '')
+
+const pdfEsc = (s: string) => ascii(s).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
+
+function wrap(text: string, max: number): string[] {
+  const out: string[] = []
+  let line = ''
+  for (const w of text.split(/\s+/)) {
+    if ((line + ' ' + w).trim().length > max) {
+      out.push(line.trim())
+      line = w
+    } else line += ' ' + w
+  }
+  if (line.trim()) out.push(line.trim())
+  return out
+}
+
+interface PdfLine {
+  text: string
+  size?: number
+  bold?: boolean
+  color?: [number, number, number]
+  gap?: number
+}
+
+export function makePdf(lines: PdfLine[]): Blob {
+  const pageH = 792
+  const pages: string[] = []
+  let y = 740
+  let cur = ''
+  for (const l of lines) {
+    const size = l.size ?? 10
+    const step = size * 1.45 + (l.gap ?? 0)
+    if (y - step < 60) {
+      pages.push(cur)
+      cur = ''
+      y = 740
+    }
+    y -= step
+    const [r, g, b] = l.color ?? [0.1, 0.12, 0.16]
+    cur += `BT /${l.bold ? 'F2' : 'F1'} ${size} Tf ${r} ${g} ${b} rg 56 ${y.toFixed(1)} Td (${pdfEsc(l.text)}) Tj ET\n`
+  }
+  pages.push(cur)
+
+  const objs: string[] = []
+  objs[1] = '<< /Type /Catalog /Pages 2 0 R >>'
+  objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+  objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>'
+  const kids: number[] = []
+  pages.forEach((content, i) => {
+    const pageId = 5 + i * 2
+    const contentId = pageId + 1
+    kids.push(pageId)
+    objs[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 ${pageH}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`
+    objs[contentId] = `<< /Length ${content.length} >>\nstream\n${content}endstream`
+  })
+  objs[2] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`
+
+  let out = '%PDF-1.4\n'
+  const offsets: number[] = []
+  for (let i = 1; i < objs.length; i++) {
+    offsets[i] = out.length
+    out += `${i} 0 obj\n${objs[i]}\nendobj\n`
+  }
+  const xref = out.length
+  out += `xref\n0 ${objs.length}\n0000000000 65535 f \n`
+  for (let i = 1; i < objs.length; i++) out += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  out += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`
+  return new Blob([out], { type: 'application/pdf' })
+}
+
+export interface ReportInput {
+  appName: string
+  outputName: string
+  description: string
+  workflowName: string
+  files: string[]
+  items: Item[]
+  columns: { key: string; label: string }[]
+}
+
+const included = (items: Item[]) => {
+  const approved = items.filter((i) => i.status === 'approved')
+  return approved.length ? approved : items.filter((i) => i.status !== 'dismissed')
+}
+
+export function buildPdf(r: ReportInput): Blob {
+  const items = included(r.items)
+  const lines: PdfLine[] = [
+    { text: r.outputName, size: 18, bold: true },
+    { text: `${r.appName} - ${r.workflowName}`, size: 10, color: [0.4, 0.45, 0.52], gap: 2 },
+    { text: `Generated ${new Date().toLocaleString()}  |  Source: ${r.files.join(', ') || 'n/a'}`, size: 9, color: [0.4, 0.45, 0.52] },
+    { text: ' ', size: 6 },
+    ...wrap(r.description, 95).map((t) => ({ text: t, size: 10 })),
+    { text: ' ', size: 8 },
+    { text: `${items.length} item(s) included`, size: 12, bold: true, gap: 4 },
+  ]
+  items.forEach((it, i) => {
+    lines.push({ text: `${i + 1}. [${it.category}] ${it.title}`, size: 10.5, bold: true, gap: 6, color: it.severity === 'high' ? [0.7, 0.1, 0.1] : [0.1, 0.12, 0.16] })
+    lines.push({ text: `   ${it.location}`, size: 9, color: [0.4, 0.45, 0.52] })
+    wrap(it.detail, 100).forEach((t) => lines.push({ text: `   ${t}`, size: 9.5 }))
+    if (it.note) lines.push({ text: `   Reviewer note: ${it.note}`, size: 9.5, color: [0.2, 0.3, 0.6] })
+  })
+  return makePdf(lines)
+}
+
+export function buildCsv(r: ReportInput): Blob {
+  const items = included(r.items)
+  const cols = [...r.columns.map((c) => c.label), 'Status', 'Detail', 'Reviewer note']
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+  const rows = items.map((it) =>
+    [...r.columns.map((c) => (it.cols && c.key in it.cols ? it.cols[c.key] : (it as unknown as Record<string, unknown>)[c.key])), it.status, it.detail, it.note ?? '']
+      .map(esc)
+      .join(','),
+  )
+  return new Blob(['﻿' + [cols.map(esc).join(','), ...rows].join('\r\n')], { type: 'text/csv' })
+}
+
+export function buildHtml(r: ReportInput, forWord = false): Blob {
+  const items = included(r.items)
+  const e = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${e(r.outputName)}</title>
+<style>body{font-family:Calibri,Arial,sans-serif;color:#111827;max-width:780px;margin:40px auto;line-height:1.5}h1{font-size:24px;margin:0}
+.meta{color:#6b7280;font-size:13px}table{border-collapse:collapse;width:100%;margin-top:16px;font-size:13px}th,td{border:1px solid #e5e7eb;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f3f4f6}</style></head>
+<body><h1>${e(r.outputName)}</h1><p class="meta">${e(r.appName)} · ${e(r.workflowName)} · Generated ${new Date().toLocaleString()}</p>
+<p>${e(r.description)}</p><table><tr><th>#</th><th>Item</th><th>Type</th><th>Location</th><th>Detail</th><th>Status</th></tr>
+${items.map((it, i) => `<tr><td>${i + 1}</td><td>${e(it.title)}</td><td>${e(it.category)}</td><td>${e(it.location)}</td><td>${e(it.detail)}${it.note ? `<br><i>Note: ${e(it.note)}</i>` : ''}</td><td>${it.status}</td></tr>`).join('')}
+</table></body></html>`
+  return new Blob([html], { type: forWord ? 'application/msword' : 'text/html' })
+}
+
+export function buildOutput(format: string, r: ReportInput): { blob: Blob; ext: string } {
+  switch ((format || 'PDF').toLowerCase()) {
+    case 'excel':
+    case 'csv':
+      return { blob: buildCsv(r), ext: 'csv' }
+    case 'word':
+      return { blob: buildHtml(r, true), ext: 'doc' }
+    case 'html':
+      return { blob: buildHtml(r), ext: 'html' }
+    default:
+      return { blob: buildPdf(r), ext: 'pdf' }
+  }
+}
+
+export function download(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 2000)
+}

@@ -1,0 +1,60 @@
+import type { BlockType, Project } from '../types'
+
+export type Scope = 'block' | 'workflow' | 'app'
+
+export interface NewBlockSpec {
+  type: BlockType
+  name: string
+  instructions: string
+  considerations?: string
+  fields?: Record<string, string>
+}
+
+export type AIAction =
+  | { kind: 'addBlock'; ref: string; block: NewBlockSpec; near?: string }
+  | { kind: 'updateBlock'; id: string; changes: Partial<Omit<NewBlockSpec, 'type'>> }
+  | { kind: 'deleteBlock'; id: string }
+  | { kind: 'duplicateBlock'; id: string; ref: string }
+  | { kind: 'connect'; source: string; target: string; label?: string }
+  | { kind: 'disconnect'; source: string; target: string }
+  | { kind: 'addHeading'; ref: string; text: string; forRefs: string[] }
+  | { kind: 'rearrange'; ids: string[] }
+  | { kind: 'updateAppInstructions'; text: string; mode: 'append' | 'replace' }
+  | { kind: 'renameApp'; name: string }
+
+export interface Proposal {
+  summary: string
+  actions: AIAction[]
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  scopeLabel?: string
+  proposal?: Proposal
+  status?: 'pending' | 'applied' | 'cancelled'
+  suggestions?: string[]
+  error?: boolean
+}
+
+export interface AIRequest {
+  message: string
+  scope: Scope
+  project: Project
+  selectedId?: string
+  history: ChatMessage[]
+}
+
+export interface AIResponse {
+  text: string
+  proposal?: Proposal
+  suggestions?: string[]
+}
+
+export interface AIProvider {
+  readonly name: string
+  readonly live: boolean
+  chat(req: AIRequest): Promise<AIResponse>
+  improveBlock(req: { project: Project; blockId: string }): Promise<AIResponse>
+}

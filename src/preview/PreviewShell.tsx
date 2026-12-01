@@ -1,0 +1,102 @@
+import { useState } from 'react'
+import { ArrowLeft, Hammer, Info, Lock, Monitor, Tablet, Workflow } from 'lucide-react'
+import type { AppSpec } from '../build/spec'
+import GeneratedApp from './GeneratedApp'
+
+interface Props {
+  spec: AppSpec
+  stale: boolean
+  onBack: () => void
+  onRebuild: () => void
+}
+
+export default function PreviewShell({ spec, stale, onBack, onRebuild }: Props) {
+  const [device, setDevice] = useState<'desktop' | 'tablet'>('desktop')
+  const [info, setInfo] = useState(false)
+  const slug = spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  return (
+    <div className="flex h-full flex-col bg-[#eceef3]">
+      <header className="z-20 flex h-14 shrink-0 items-center gap-3 border-b border-slate-200/80 bg-white px-4">
+        <button onClick={onBack} className="flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-[13px] font-medium text-slate-700 hover:bg-slate-50">
+          <ArrowLeft size={15} /> Back to flowchart
+        </button>
+        <span className="h-6 w-px bg-slate-200" />
+        <div>
+          <div className="text-[14px] font-semibold text-slate-900">{spec.name}</div>
+          <div className="text-[11.5px] text-slate-500">
+            Preview · built {new Date(spec.builtAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {spec.counts.workflows} workflow{spec.counts.workflows === 1 ? '' : 's'} · {spec.counts.pages} pages
+          </div>
+        </div>
+        {stale && (
+          <span className="flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-[12px] font-medium text-amber-700">
+            <Workflow size={13} /> Flowchart changed since this build
+          </span>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          <div className="relative">
+            <button onClick={() => setInfo((v) => !v)} className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-100">
+              <Info size={15} /> Build notes
+            </button>
+            {info && (
+              <div className="absolute right-0 top-10 z-30 w-80 animate-fade-in rounded-2xl border border-slate-200 bg-white p-4 shadow-pop">
+                <div className="text-[13px] font-semibold text-slate-800">What the AI built</div>
+                <ul className="mt-2 space-y-1.5 text-[12.5px] text-slate-600">
+                  {spec.workflows.map((w) => (
+                    <li key={w.id}>
+                      <b className="font-semibold">{w.name}</b>: {w.pages.map((p) => p.name).join(', ')}
+                      {w.outputs.length ? ` → ${w.outputs.map((o) => o.name).join(', ')}` : ''}
+                    </li>
+                  ))}
+                </ul>
+                {spec.notes.length > 0 && (
+                  <>
+                    <div className="mt-3 text-[12px] font-semibold text-slate-500">Notes</div>
+                    <ul className="mt-1 list-disc space-y-1 pl-4 text-[12px] text-slate-500">
+                      {spec.notes.map((n) => (
+                        <li key={n}>{n}</li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="flex rounded-xl bg-slate-100 p-1">
+            {(['desktop', 'tablet'] as const).map((d) => (
+              <button key={d} onClick={() => setDevice(d)} className={`rounded-lg px-2 py-1 ${device === d ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500'}`} title={d}>
+                {d === 'desktop' ? <Monitor size={15} /> : <Tablet size={15} />}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={onRebuild}
+            className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-[13.5px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(79,70,229,.7)] hover:brightness-110"
+          >
+            <Hammer size={16} /> Rebuild App
+          </button>
+        </div>
+      </header>
+      <div className="flex min-h-0 flex-1 justify-center p-5">
+        <div
+          className="flex min-h-0 w-full flex-col overflow-hidden rounded-2xl border border-slate-300/70 bg-white shadow-[0_20px_50px_-20px_rgba(15,23,42,.35)] transition-[max-width] duration-300"
+          style={{ maxWidth: device === 'desktop' ? 1440 : 900 }}
+        >
+          <div className="flex h-9 shrink-0 items-center gap-3 border-b border-slate-200 bg-slate-50 px-3">
+            <span className="flex gap-1.5">
+              <i className="h-2.5 w-2.5 rounded-full bg-[#ff5f57]" />
+              <i className="h-2.5 w-2.5 rounded-full bg-[#febc2e]" />
+              <i className="h-2.5 w-2.5 rounded-full bg-[#28c840]" />
+            </span>
+            <div className="mx-auto flex w-[340px] items-center justify-center gap-1.5 rounded-md bg-white px-3 py-1 text-[11.5px] text-slate-500 ring-1 ring-slate-200">
+              <Lock size={10} /> {slug || 'app'}.flowbuild.app
+            </div>
+            <span className="w-12" />
+          </div>
+          <div className="min-h-0 flex-1">
+            <GeneratedApp key={spec.builtAt} spec={spec} />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
