@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import logoUrl from '../../public/favicon.svg?inline'
 import { Check, ChevronDown, Cloud, FileText, Hammer, KeyRound, LayoutTemplate, MonitorPlay, Redo2, Trash2, Undo2 } from 'lucide-react'
 
 interface Props {
@@ -35,7 +36,7 @@ export default function TopBar(p: Props) {
   return (
     <header className="z-20 flex h-14 shrink-0 items-center gap-3 border-b border-slate-200/80 bg-white px-4">
       <div className="flex items-center gap-2">
-        <img src="/favicon.svg" alt="" className="h-7 w-7" />
+        <img src={logoUrl} alt="" className="h-7 w-7" />
         <span className="text-[15px] font-semibold tracking-tight text-slate-900">Flowbuild</span>
       </div>
       <span className="h-6 w-px bg-slate-200" />
@@ -91,8 +92,8 @@ export default function TopBar(p: Props) {
               >
                 Clear canvas
               </MenuItem>
-              <div className="my-1 h-px bg-slate-100" />
-              <MenuItem
+              {!import.meta.env.VITE_HOSTED && <div className="my-1 h-px bg-slate-100" />}
+              {!import.meta.env.VITE_HOSTED && <MenuItem
                 icon={<KeyRound size={15} />}
                 onClick={() => {
                   setMenu(false)
@@ -100,7 +101,7 @@ export default function TopBar(p: Props) {
                 }}
               >
                 AI connection {p.live ? '· Claude' : '· Demo'}
-              </MenuItem>
+              </MenuItem>}
             </div>
           )}
         </div>

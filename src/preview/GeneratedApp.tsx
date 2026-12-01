@@ -125,7 +125,9 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
           items: s.items.filter((i) => i.category !== 'Within threshold'),
           columns: DOMAIN_META[wf.domain].columns,
         })
-        download(blob, `${o.name.replace(/[^\w-]+/g, '_')}.${ext}`)
+        download(blob, `${o.name.replace(/[^\w-]+/g, '_')}.${ext}`).then((r) => {
+          if (r === 'unavailable') toast('Downloads aren’t available in this view')
+        })
       },
       markSent: (wfId, cid) => patch(wfId, (s) => ({ ...s, sent: { ...s.sent, [cid]: Date.now() } })),
       send: (wf, c) => withConnection(c.fields.tool || c.name, () => setModal({ kind: 'send', wf, connector: c })),

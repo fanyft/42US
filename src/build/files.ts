@@ -147,7 +147,7 @@ export function buildOutput(format: string, r: ReportInput): { blob: Blob; ext: 
     case 'csv':
       return { blob: buildCsv(r), ext: 'csv' }
     case 'word':
-      return { blob: buildHtml(r, true), ext: 'doc' }
+      return { blob: buildHtml(r, true), ext: import.meta.env.VITE_HOSTED ? 'html' : 'doc' }
     case 'html':
       return { blob: buildHtml(r), ext: 'html' }
     default:
@@ -155,7 +155,24 @@ export function buildOutput(format: string, r: ReportInput): { blob: Blob; ext: 
   }
 }
 
-export function download(blob: Blob, filename: string) {
+type DownloadsApi = { save: (r: { filename: string; data: Blob }) => Promise<unknown> }
+type ClaudeHost = { use?: (name: string) => Promise<unknown> }
+
+/** Saves a file: through the host's downloads capability when hosted as an artifact, else a normal link. */
+export async function download(blob: Blob, filename: string): Promise<'saved' | 'declined' | 'unavailable'> {
+  const host = (window as unknown as { claude?: ClaudeHost }).claude
+  if (host?.use) {
+    const api = (await host.use('downloads').catch(() => null)) as DownloadsApi | null
+    if (api) {
+      try {
+        await api.save({ filename, data: blob })
+        return 'saved'
+      } catch (e) {
+        return (e as { code?: string })?.code === 'declined' ? 'declined' : 'unavailable'
+      }
+    }
+    if (import.meta.env.VITE_HOSTED) return 'unavailable'
+  }
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -164,4 +181,5 @@ export function download(blob: Blob, filename: string) {
   a.click()
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 2000)
+  return 'saved'
 }

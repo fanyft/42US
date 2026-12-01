@@ -13,5 +13,5 @@ export function getStoredKey(): string {
 }
 
 export function createProvider(apiKey: string): AIProvider {
-  return apiKey.trim() ? new ClaudeAIProvider(apiKey.trim()) : new MockAIProvider()
+  return apiKey.trim() && !import.meta.env.VITE_HOSTED ? new ClaudeAIProvider(apiKey.trim()) : new MockAIProvider()
 }
