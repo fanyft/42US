@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AppWindow,
   Bell,
@@ -19,7 +19,9 @@ import {
   Table2,
   X,
 } from 'lucide-react'
-import type { AppSpec, PageKind, SpecBlock, SpecWorkflow } from '../build/spec'
+import { describeChange, type AppSpec, type PageKind, type SpecBlock, type SpecChange, type SpecWorkflow } from '../build/spec'
+import type { Item } from '../build/sampleData'
+import { readJSON, writeJSON } from '../state/projects'
 import { DOMAIN_META, generateItems } from '../build/sampleData'
 import { buildOutput, download } from '../build/files'
 import { AppContext, firstResultPage, uploadPage, useApp as useAppCtx, type AppCtx, type Route, type WfState } from './state'
@@ -39,12 +41,92 @@ type Modal =
   | { kind: 'browse'; wf: SpecWorkflow; connector: SpecBlock; picked: string[] }
   | { kind: 'send'; wf: SpecWorkflow; connector: SpecBlock }
 
-const initState = (spec: AppSpec): Record<string, WfState> =>
-  Object.fromEntries(spec.workflows.map((w) => [w.id, { files: [], status: 'empty', items: [], generated: {}, sent: {} } as WfState]))
+const freshWf = (): WfState => ({ files: [], status: 'empty', items: [], generated: {}, sent: {} })
 
-export default function GeneratedApp({ spec }: { spec: AppSpec }) {
-  const [state, setState] = useState(() => initState(spec))
-  const [route, setRoute] = useState<Route>({ kind: 'home' })
+const initState = (spec: AppSpec): Record<string, WfState> => Object.fromEntries(spec.workflows.map((w) => [w.id, freshWf()]))
+
+function decisionPathFor(wf: SpecWorkflow, items: Item[]): string | undefined {
+  const d = wf.decisions[0]
+  if (!d) return undefined
+  const open = items.filter((i) => i.status === 'open').length
+  return open > 0 ? `${d.paths[0]?.label ?? 'Yes'} — ${open} item(s) need review` : `${d.paths[1]?.label ?? 'No'} — nothing to review`
+}
+
+/**
+ * Carries the generated app's working state (files, results, approvals, notes,
+ * generated outputs) into a new version of the app. Only what the update touched
+ * is refreshed; everything else is kept as it was.
+ */
+function reconcile(prev: Record<string, WfState>, spec: AppSpec, changes: SpecChange[] | undefined): Record<string, WfState> {
+  const next: Record<string, WfState> = {}
+  for (const wf of spec.workflows) {
+    let st = prev[wf.id] ?? freshWf()
+    const mine = (changes ?? []).filter((c) => c.workflowId === wf.id)
+    const logicChanged = mine.some((c) => c.kind === 'step' || c.kind === 'input' || c.kind === 'decision')
+    if (st.status === 'done' && logicChanged) {
+      // Re-run the changed logic, keeping the reviewer's decisions on findings that still exist
+      const byTitle = new Map(st.items.map((i) => [i.title, i]))
+      const items = generateItems(wf).map((i) => {
+        const old = byTitle.get(i.title)
+        return old ? { ...i, status: old.status, note: old.note } : i
+      })
+      st = { ...st, items, generated: {}, decisionPath: decisionPathFor(wf, items) }
+    }
+    const touchedOutputs = new Set(mine.filter((c) => c.kind === 'output').map((c) => c.id))
+    if (touchedOutputs.size) st = { ...st, generated: Object.fromEntries(Object.entries(st.generated).filter(([k]) => !touchedOutputs.has(k))) }
+    next[wf.id] = st
+  }
+  return next
+}
+
+interface Saved {
+  buildId: string
+  version: number
+  state: Record<string, WfState>
+  route: Route
+  seenVersion?: number
+}
+
+export default function GeneratedApp({ spec, storageKey }: { spec: AppSpec; storageKey?: string }) {
+  const [boot] = useState(() => {
+    const saved = storageKey ? readJSON<Saved>(storageKey) : null
+    if (!saved || saved.buildId !== spec.buildId) return { state: initState(spec), route: { kind: 'home' } as Route, seen: 0 }
+    const state = saved.version === spec.version ? reconcile(saved.state, spec, []) : reconcile(saved.state, spec, saved.version === spec.version - 1 ? spec.changes : undefined)
+    const pageOk = (r: Route) =>
+      r.kind === 'home' || (r.kind === 'page' && spec.workflows.some((w) => w.pages.some((p) => p.id === r.pageId))) || (r.kind === 'outputs' && spec.workflows.some((w) => w.id === r.wfId))
+    return { state, route: pageOk(saved.route) ? saved.route : ({ kind: 'home' } as Route), seen: saved.seenVersion ?? 0 }
+  })
+  const [state, setState] = useState(boot.state)
+  const [route, setRoute] = useState<Route>(boot.route)
+  const [seenVersion, setSeenVersion] = useState(boot.seen)
+  const showChanges = !!spec.changes?.length && seenVersion < spec.version
+  const changeMark = useMemo(() => {
+    const m = new Map<string, 'New' | 'Updated'>()
+    if (!showChanges) return m
+    for (const c of spec.changes ?? []) {
+      if (c.type === 'removed') continue
+      const label = c.type === 'added' ? 'New' : 'Updated'
+      if (c.kind === 'page') m.set(c.id, label)
+      if ((c.kind === 'output' || c.kind === 'connector') && c.workflowId && !m.has(`out:${c.workflowId}`)) m.set(`out:${c.workflowId}`, label)
+      if (c.kind === 'workflow' && c.type === 'added') m.set(`wf:${c.id}`, 'New')
+    }
+    return m
+  }, [spec.changes, showChanges])
+
+  // Persist the running app (debounced), and flush immediately when the preview closes
+  const latest = useRef<Saved | null>(null)
+  latest.current = { buildId: spec.buildId, version: spec.version, state, route, seenVersion }
+  useEffect(() => {
+    if (!storageKey) return
+    const t = setTimeout(() => latest.current && writeJSON(storageKey, latest.current), 300)
+    return () => clearTimeout(t)
+  }, [storageKey, state, route, seenVersion])
+  useEffect(
+    () => () => {
+      if (storageKey && latest.current) writeJSON(storageKey, latest.current)
+    },
+    [storageKey],
+  )
   const [modal, setModal] = useState<Modal | null>(null)
   const [toasts, setToasts] = useState<{ id: number; msg: string }[]>([])
   const [connected, setConnected] = useState<Record<string, boolean>>({})
@@ -103,9 +185,7 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
       run: (wfId) => {
         const wf = spec.workflows.find((w) => w.id === wfId)!
         const items = generateItems(wf)
-        const open = items.filter((i) => i.status === 'open').length
-        const d = wf.decisions[0]
-        const decisionPath = d ? (open > 0 ? `${d.paths[0]?.label ?? 'Yes'} — ${open} item(s) need review` : `${d.paths[1]?.label ?? 'No'} — nothing to review`) : undefined
+        const decisionPath = decisionPathFor(wf, items)
         patch(wfId, (s) => ({ ...s, status: 'running', items, generated: {}, decisionPath, files: s.files.length ? s.files : DOMAIN_META[wf.domain].fileNames }))
         setModal({ kind: 'run', wf, step: 0 })
         setTimeout(() => patch(wfId, (s) => ({ ...s, status: 'done', runAt: Date.now() })), (wf.processes.length + wf.decisions.length + 1) * 900 + 500)
@@ -168,7 +248,10 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
             <NavItem icon={Home} label="Home" active={route.kind === 'home'} onClick={() => navigate({ kind: 'home' })} accent={spec.accent} soft={spec.accentSoft} />
             {spec.workflows.map((w) => (
               <div key={w.id} className="mt-4">
-                <div className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[.1em] text-slate-400">{w.name}</div>
+                <div className="flex items-center gap-1.5 px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[.1em] text-slate-400">
+                  <span className="truncate">{w.name}</span>
+                  {changeMark.get(`wf:${w.id}`) && <ChangeTag label="New" />}
+                </div>
                 {w.pages.map((p) => (
                   <NavItem
                     key={p.id}
@@ -179,6 +262,7 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
                     accent={spec.accent}
                     soft={spec.accentSoft}
                     badge={p.kind !== 'upload' && state[w.id].status === 'done' ? state[w.id].items.filter((i) => i.status === 'open').length : undefined}
+                    tag={changeMark.get(p.id)}
                   />
                 ))}
                 {(w.outputs.length > 0 || w.pushConnectors.length > 0) && (
@@ -189,6 +273,7 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
                     onClick={() => navigate({ kind: 'outputs', wfId: w.id })}
                     accent={spec.accent}
                     soft={spec.accentSoft}
+                    tag={changeMark.get(`out:${w.id}`)}
                   />
                 )}
               </div>
@@ -227,6 +312,24 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
             </button>
           </div>
           <main className="scroll-thin flex-1 overflow-y-auto px-4 py-5 md:px-8 md:py-7">
+            {showChanges && (
+              <div className="mb-5 flex animate-fade-in items-start gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3">
+                <Sparkles size={17} className="mt-0.5 shrink-0 text-indigo-600" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13.5px] font-semibold text-slate-900">Updated to version {spec.version}</div>
+                  <ul className="mt-1 space-y-0.5 text-[12.5px] text-slate-600">
+                    {spec.changes!.slice(0, 8).map((c, i) => (
+                      <li key={i}>{describeChange(c)}</li>
+                    ))}
+                    {spec.changes!.length > 8 && <li>…and {spec.changes!.length - 8} more</li>}
+                  </ul>
+                  <div className="mt-1 text-[12px] text-slate-500">Everything else, including your files and review decisions, was kept.</div>
+                </div>
+                <button onClick={() => setSeenVersion(spec.version)} className="shrink-0 rounded-lg px-2.5 py-1 text-[12px] font-medium text-indigo-700 hover:bg-indigo-100">
+                  Got it
+                </button>
+              </div>
+            )}
             {route.kind === 'home' && <HomePage />}
             {currentWf && currentPage?.kind === 'upload' && <UploadPage page={currentPage} wf={currentWf} />}
             {currentWf && currentPage?.kind === 'review' && <ReviewPage page={currentPage} wf={currentWf} />}
@@ -251,7 +354,13 @@ export default function GeneratedApp({ spec }: { spec: AppSpec }) {
   )
 }
 
-function NavItem({ icon: Icon, label, active, onClick, accent, soft, badge }: { icon: typeof Home; label: string; active: boolean; onClick: () => void; accent: string; soft: string; badge?: number }) {
+function ChangeTag({ label }: { label: 'New' | 'Updated' }) {
+  return (
+    <span className={`shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-bold uppercase tracking-wide ${label === 'New' ? 'bg-green-100 text-green-700' : 'bg-indigo-100 text-indigo-700'}`}>{label}</span>
+  )
+}
+
+function NavItem({ icon: Icon, label, active, onClick, accent, soft, badge, tag }: { icon: typeof Home; label: string; active: boolean; onClick: () => void; accent: string; soft: string; badge?: number; tag?: 'New' | 'Updated' }) {
   return (
     <button
       onClick={onClick}
@@ -260,6 +369,7 @@ function NavItem({ icon: Icon, label, active, onClick, accent, soft, badge }: { 
     >
       <Icon size={16} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
+      {tag && <ChangeTag label={tag} />}
       {badge !== undefined && badge > 0 && <span className="rounded-full bg-amber-100 px-1.5 text-[10.5px] font-semibold text-amber-700">{badge}</span>}
     </button>
   )

@@ -1,15 +1,27 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Check, Loader2, Sparkles } from 'lucide-react'
-import type { AppSpec } from '../build/spec'
+import { describeChange, type AppSpec } from '../build/spec'
 
 interface Props {
   spec: AppSpec
-  rebuild: boolean
+  mode: 'build' | 'update' | 'rebuild'
   onDone: () => void
 }
 
-export default function BuildOverlay({ spec, rebuild, onDone }: Props) {
+export default function BuildOverlay({ spec, mode, onDone }: Props) {
   const steps = useMemo(() => {
+    if (mode === 'update') {
+      const ch = spec.changes ?? []
+      const touched = new Set(ch.map((c) => c.workflowId).filter(Boolean))
+      const kept = spec.workflows.filter((w) => !touched.has(w.id))
+      const keptPages = spec.workflows.flatMap((w) => w.pages).filter((pg) => !ch.some((c) => c.id === pg.id)).length
+      return [
+        { title: `Comparing with version ${spec.version - 1}`, lines: [`${ch.length} change${ch.length === 1 ? '' : 's'} found in the flowchart`] },
+        { title: 'Updating what changed', lines: ch.slice(0, 6).map(describeChange).concat(ch.length > 6 ? [`…and ${ch.length - 6} more`] : []) },
+        { title: 'Keeping everything else', lines: [`${keptPages} page${keptPages === 1 ? '' : 's'} unchanged`, kept.length ? `${kept.length} workflow${kept.length === 1 ? '' : 's'} untouched` : 'Your files, results and review decisions'] },
+        { title: 'Preparing the preview', lines: ['Applying changes to the running app'] },
+      ]
+    }
     const pages = spec.workflows.flatMap((w) => w.pages.map((p) => `${p.name}${p.synthesized ? ' (added automatically)' : ''}`))
     const outputs = spec.workflows.flatMap((w) => w.outputs.map((o) => `${o.name} · ${o.fields.format || 'PDF'}`))
     const links = spec.workflows.flatMap((w) => [...w.pullConnectors, ...w.pushConnectors].map((c) => `${c.fields.tool || c.name}`))
@@ -27,7 +39,7 @@ export default function BuildOverlay({ spec, rebuild, onDone }: Props) {
       },
       { title: 'Preparing the preview', lines: ['Loading realistic sample data', ...spec.notes.slice(0, 2)] },
     ]
-  }, [spec])
+  }, [spec, mode])
 
   const [active, setActive] = useState(0)
   const [lineCount, setLineCount] = useState(0)
@@ -57,7 +69,7 @@ export default function BuildOverlay({ spec, rebuild, onDone }: Props) {
         <div className="relative overflow-hidden bg-gradient-to-br from-indigo-600 via-indigo-600 to-violet-600 px-7 pb-6 pt-6 text-white">
           <div className="absolute -right-10 -top-16 h-48 w-48 rounded-full bg-white/10 blur-2xl" />
           <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-indigo-100">
-            <Sparkles size={14} /> {rebuild ? 'Rebuilding' : 'Building'} your app
+            <Sparkles size={14} /> {mode === 'update' ? `Updating to version ${spec.version}` : mode === 'rebuild' ? 'Rebuilding your app from scratch' : 'Building your app'}
           </div>
           <div className="mt-1.5 text-[22px] font-semibold tracking-tight">{spec.name}</div>
           <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-white/20">

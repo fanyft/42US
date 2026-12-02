@@ -30,6 +30,7 @@ const LEGACY_CHAT = 'flowbuild.chat.v1'
 export const projectKey = (id: string) => `flowbuild.p.${id}`
 export const chatKey = (id: string) => `flowbuild.chat.${id}`
 export const buildKey = (id: string) => `flowbuild.build.${id}`
+export const appStateKey = (id: string) => `flowbuild.appstate.${id}`
 
 export function readJSON<T>(key: string): T | null {
   try {
@@ -49,7 +50,7 @@ export function writeJSON(key: string, value: unknown): boolean {
   }
 }
 
-function remove(key: string) {
+export function removeKey(key: string) {
   try {
     localStorage.removeItem(key)
   } catch {
@@ -122,9 +123,10 @@ export function duplicateProject(ix: Index, id: string): Index {
 }
 
 export function deleteProject(ix: Index, id: string): Index {
-  remove(projectKey(id))
-  remove(chatKey(id))
-  remove(buildKey(id))
+  removeKey(projectKey(id))
+  removeKey(chatKey(id))
+  removeKey(buildKey(id))
+  removeKey(appStateKey(id))
   memory.delete(id)
   const list = ix.list.filter((m) => m.id !== id)
   if (!list.length) return createProject({ activeId: '', list: [] }, 'blank')

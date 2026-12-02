@@ -55,6 +55,12 @@ export interface AppSpec {
   notes: string[]
   builtAt: number
   fingerprint: string
+  /** Stays the same across incremental updates; a full rebuild starts a new one */
+  buildId: string
+  /** 1 for a fresh build, +1 for each update */
+  version: number
+  /** What the last update changed (absent for a fresh build) */
+  changes?: SpecChange[]
   counts: { workflows: number; pages: number; blocks: number; connections: number; connectors: number }
 }
 
@@ -117,7 +123,7 @@ export function compileApp(project: Project, chat: ChatMessage[] = []): AppSpec 
     if ((inputs.length || pullConnectors.length) && !pages.some((p) => p.kind === 'upload')) {
       const first = inputs[0] ?? pullConnectors[0]
       pages.unshift({
-        id: `${w.id}__start`,
+        id: `${first.id}__start`,
         name: first.type === 'document' ? first.name : 'Select Files',
         kind: 'upload',
         description: first.instructions,
@@ -128,7 +134,7 @@ export function compileApp(project: Project, chat: ChatMessage[] = []): AppSpec 
     // Workflows without any page still get a results view
     if (!pages.some((p) => p.kind !== 'upload') && steps.some((s) => s.type === 'process' || s.type === 'output')) {
       pages.push({
-        id: `${w.id}__results`,
+        id: `${(steps.find((x) => x.type === 'process') ?? steps[0]).id}__results`,
         name: 'Results',
         kind: domain === 'tb' ? 'dashboard' : 'review',
         description: 'Results of the workflow.',
@@ -203,6 +209,8 @@ export function compileApp(project: Project, chat: ChatMessage[] = []): AppSpec 
     notes,
     builtAt: Date.now(),
     fingerprint: fingerprint(project),
+    buildId: `b${Date.now().toString(36)}`,
+    version: 1,
     counts: {
       workflows: workflows.length,
       pages: workflows.reduce((n, w) => n + w.pages.length, 0),
@@ -211,4 +219,119 @@ export function compileApp(project: Project, chat: ChatMessage[] = []): AppSpec 
       connectors: blocks.filter((b) => b.data.type === 'connector').length,
     },
   }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Incremental updates                                               */
+/* ------------------------------------------------------------------ */
+
+export type ChangeKind = 'workflow' | 'page' | 'step' | 'output' | 'connector' | 'decision' | 'input' | 'app'
+
+export interface SpecChange {
+  type: 'added' | 'changed' | 'removed'
+  kind: ChangeKind
+  id: string
+  name: string
+  workflowId?: string
+}
+
+const blockSig = (b: SpecBlock) => JSON.stringify([b.name, b.instructions, b.considerations, b.fields])
+
+/** Gives each new workflow the id of the previous workflow it shares the most blocks with, so its state carries over. */
+function alignWorkflows(prev: AppSpec, next: AppSpec) {
+  const taken = new Set<string>()
+  for (const w of next.workflows) {
+    const ids = new Set(w.steps.map((s) => s.id))
+    let best: SpecWorkflow | undefined
+    let bestN = 0
+    for (const pw of prev.workflows) {
+      if (taken.has(pw.id)) continue
+      const n = pw.steps.filter((s) => ids.has(s.id)).length
+      if (n > bestN) {
+        best = pw
+        bestN = n
+      }
+    }
+    if (best) {
+      taken.add(best.id)
+      w.id = best.id
+      w.pages.forEach((pg) => (pg.workflowId = best!.id))
+    }
+  }
+}
+
+function kindOf(b: SpecBlock, wf: SpecWorkflow): ChangeKind {
+  if (b.type === 'process') return 'step'
+  if (b.type === 'output') return 'output'
+  if (b.type === 'connector') return wf.pushConnectors.some((c) => c.id === b.id) ? 'connector' : 'input'
+  if (b.type === 'decision') return 'decision'
+  if (b.type === 'document') return 'input'
+  return 'page'
+}
+
+export function diffSpecs(prev: AppSpec, next: AppSpec): SpecChange[] {
+  const out: SpecChange[] = []
+  if (prev.name !== next.name || prev.purpose !== next.purpose || prev.accent !== next.accent)
+    out.push({ type: 'changed', kind: 'app', id: 'app', name: 'App name, purpose or style' })
+  const prevWf = new Map(prev.workflows.map((w) => [w.id, w]))
+  const nextWf = new Map(next.workflows.map((w) => [w.id, w]))
+  for (const w of next.workflows) if (!prevWf.has(w.id)) out.push({ type: 'added', kind: 'workflow', id: w.id, name: w.name, workflowId: w.id })
+  for (const w of prev.workflows) if (!nextWf.has(w.id)) out.push({ type: 'removed', kind: 'workflow', id: w.id, name: w.name, workflowId: w.id })
+
+  for (const w of next.workflows) {
+    const pw = prevWf.get(w.id)
+    if (!pw) continue
+    if (pw.name !== w.name) out.push({ type: 'changed', kind: 'workflow', id: w.id, name: w.name, workflowId: w.id })
+    // pages (incl. synthesized ones)
+    const pp = new Map(pw.pages.map((x) => [x.id, x]))
+    const np = new Map(w.pages.map((x) => [x.id, x]))
+    for (const pg of w.pages) {
+      const old = pp.get(pg.id)
+      if (!old) out.push({ type: 'added', kind: 'page', id: pg.id, name: pg.name, workflowId: w.id })
+      else if (old.name !== pg.name || old.kind !== pg.kind || old.description !== pg.description || JSON.stringify(old.block?.fields) !== JSON.stringify(pg.block?.fields))
+        out.push({ type: 'changed', kind: 'page', id: pg.id, name: pg.name, workflowId: w.id })
+    }
+    for (const pg of pw.pages) if (!np.has(pg.id)) out.push({ type: 'removed', kind: 'page', id: pg.id, name: pg.name, workflowId: w.id })
+    // non-page blocks
+    const ps = new Map(pw.steps.filter((b) => b.type !== 'ui').map((b) => [b.id, b]))
+    const ns = new Map(w.steps.filter((b) => b.type !== 'ui').map((b) => [b.id, b]))
+    for (const b of ns.values()) {
+      const old = ps.get(b.id)
+      if (!old) out.push({ type: 'added', kind: kindOf(b, w), id: b.id, name: b.name, workflowId: w.id })
+      else if (blockSig(old) !== blockSig(b)) out.push({ type: 'changed', kind: kindOf(b, w), id: b.id, name: b.name, workflowId: w.id })
+    }
+    for (const b of ps.values()) if (!ns.has(b.id)) out.push({ type: 'removed', kind: kindOf(b, pw), id: b.id, name: b.name, workflowId: w.id })
+    // decision routing
+    for (const d of w.decisions) {
+      const od = pw.decisions.find((x) => x.block.id === d.block.id)
+      if (od && JSON.stringify(od.paths) !== JSON.stringify(d.paths) && !out.some((c) => c.id === d.block.id))
+        out.push({ type: 'changed', kind: 'decision', id: d.block.id, name: d.block.name, workflowId: w.id })
+    }
+  }
+  return out
+}
+
+/** Builds the next version of an app from the previous one, keeping identities stable. */
+export function updateApp(prev: AppSpec, project: Project, chat: ChatMessage[] = []): AppSpec {
+  const next = compileApp(project, chat)
+  alignWorkflows(prev, next)
+  const changes = diffSpecs(prev, next)
+  return { ...next, buildId: prev.buildId, version: changes.length ? prev.version + 1 : prev.version, changes }
+}
+
+const KIND_LABEL: Record<ChangeKind, string> = {
+  workflow: 'workflow',
+  page: 'page',
+  step: 'step',
+  output: 'output',
+  connector: 'connector',
+  decision: 'decision',
+  input: 'input',
+  app: 'app',
+}
+
+export function describeChange(c: SpecChange): string {
+  if (c.kind === 'app') return 'Updated the app name, purpose or style'
+  const verb = c.type === 'added' ? 'Added' : c.type === 'removed' ? 'Removed' : 'Updated'
+  return `${verb} ${KIND_LABEL[c.kind]} “${c.name}”`
 }

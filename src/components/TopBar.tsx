@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import logoUrl from '../../public/favicon.svg?inline'
-import { Check, ChevronDown, MoreHorizontal, Cloud, FileText, Hammer, KeyRound, LayoutTemplate, MonitorPlay, Redo2, Trash2, Undo2 } from 'lucide-react'
+import { Check, ChevronDown, MoreHorizontal, RefreshCw, RotateCcw, Cloud, FileText, Hammer, KeyRound, LayoutTemplate, MonitorPlay, Redo2, Trash2, Undo2 } from 'lucide-react'
 
 interface Props {
   appName: string
@@ -13,6 +13,7 @@ interface Props {
   canRedo: boolean
   savedAt: number | null
   onBuild: () => void
+  onRebuildFull: () => void
   hasBuild: boolean
   buildStale: boolean
   onViewApp: () => void
@@ -89,6 +90,20 @@ export default function TopBar(p: Props) {
                   <div className="my-1 h-px bg-slate-100" />
                 </>
               )}
+              {p.hasBuild && (
+                <>
+                  <MenuItem
+                    icon={<RotateCcw size={15} />}
+                    onClick={() => {
+                      setMenu(false)
+                      p.onRebuildFull()
+                    }}
+                  >
+                    Rebuild app from scratch
+                  </MenuItem>
+                  <div className="my-1 h-px bg-slate-100" />
+                </>
+              )}
               <MenuItem
                 icon={<LayoutTemplate size={15} />}
                 onClick={() => {
@@ -130,7 +145,7 @@ export default function TopBar(p: Props) {
           onClick={p.onBuild}
           className={`flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 py-2 ${p.compact ? 'px-3' : 'px-4'} text-[13.5px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(79,70,229,.7)] transition hover:brightness-110 active:scale-[.98]`}
         >
-          <Hammer size={16} /> {p.compact ? (p.hasBuild ? 'Rebuild' : 'Build') : p.hasBuild ? 'Rebuild App' : 'Build App'}
+          {p.hasBuild ? <RefreshCw size={16} /> : <Hammer size={16} />} {p.compact ? (p.hasBuild ? 'Update' : 'Build') : p.hasBuild ? 'Update App' : 'Build App'}
         </button>
       </div>
     </header>

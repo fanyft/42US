@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowLeft, Hammer, Info, Lock, Monitor, Tablet, Workflow } from 'lucide-react'
+import { ArrowLeft, Check, Info, Lock, Monitor, RefreshCw, RotateCcw, Tablet, Workflow } from 'lucide-react'
 import type { AppSpec } from '../build/spec'
 import GeneratedApp from './GeneratedApp'
 import { useIsMobile } from '../lib/useIsMobile'
@@ -8,10 +8,12 @@ interface Props {
   spec: AppSpec
   stale: boolean
   onBack: () => void
-  onRebuild: () => void
+  onUpdate: () => void
+  onRebuildFull: () => void
+  storageKey?: string
 }
 
-export default function PreviewShell({ spec, stale, onBack, onRebuild }: Props) {
+export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildFull, storageKey }: Props) {
   const [device, setDevice] = useState<'desktop' | 'tablet'>('desktop')
   const [info, setInfo] = useState(false)
   const mobile = useIsMobile()
@@ -26,7 +28,7 @@ export default function PreviewShell({ spec, stale, onBack, onRebuild }: Props) 
         <div className="min-w-0 flex-1 md:flex-none">
           <div className="truncate text-[14px] font-semibold text-slate-900">{spec.name}</div>
           <div className="hidden text-[11.5px] text-slate-500 md:block">
-            Preview · built {new Date(spec.builtAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {spec.counts.workflows} workflow{spec.counts.workflows === 1 ? '' : 's'} · {spec.counts.pages} pages
+            Version {spec.version} · built {new Date(spec.builtAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {spec.counts.workflows} workflow{spec.counts.workflows === 1 ? '' : 's'} · {spec.counts.pages} pages
           </div>
         </div>
         {stale && !mobile && (
@@ -71,11 +73,24 @@ export default function PreviewShell({ spec, stale, onBack, onRebuild }: Props) 
             ))}
           </div>
           <button
-            onClick={onRebuild}
-            className="flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 md:px-4 text-[13.5px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(79,70,229,.7)] hover:brightness-110"
+            onClick={onRebuildFull}
+            title="Rebuild from scratch: regenerates everything and clears the preview's files and results"
+            className="hidden items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[13px] font-medium text-slate-600 hover:bg-slate-100 md:flex"
           >
-            <Hammer size={16} /> {mobile ? 'Rebuild' : 'Rebuild App'}
+            <RotateCcw size={14} /> Rebuild from scratch
           </button>
+          {stale ? (
+            <button
+              onClick={onUpdate}
+              className="flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 text-[13.5px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(79,70,229,.7)] hover:brightness-110 md:px-4"
+            >
+              <RefreshCw size={16} /> {mobile ? 'Update' : 'Update App'}
+            </button>
+          ) : (
+            <span className="flex shrink-0 items-center gap-1.5 rounded-xl bg-green-50 px-3 py-2 text-[13px] font-semibold text-green-700">
+              <Check size={15} /> Up to date
+            </span>
+          )}
         </div>
       </header>
       <div className="flex min-h-0 flex-1 justify-center md:p-5">
@@ -95,7 +110,7 @@ export default function PreviewShell({ spec, stale, onBack, onRebuild }: Props) 
             <span className="w-12" />
           </div>
           <div className="min-h-0 flex-1">
-            <GeneratedApp key={spec.builtAt} spec={spec} />
+            <GeneratedApp key={spec.buildId} spec={spec} storageKey={storageKey} />
           </div>
         </div>
       </div>
