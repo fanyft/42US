@@ -26,6 +26,7 @@ import AppInstructionsDialog from './components/AppInstructionsDialog'
 import SettingsDialog from './components/SettingsDialog'
 import BuildOverlay from './components/BuildOverlay'
 import PreviewShell from './preview/PreviewShell'
+import { Modal } from './components/ui'
 import { CanvasActionsContext, type CanvasActions } from './components/canvasActions'
 
 interface AppProps {
@@ -60,13 +61,23 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       .catch(() => {})
   }, [])
   const provider = useMemo(() => (hostedSample ? new HostedClaudeProvider(hostedSample) : createProvider(apiKey)), [apiKey, hostedSample])
+  /** Whether Claude is really in use, and if not, why (shown in the top bar and the build screen) */
+  const aiStatus: { live: boolean; reason?: string } =
+    provider.name === 'Claude' && provider.json
+      ? { live: true }
+      : provider instanceof HostedClaudeProvider && provider.offReason
+        ? { live: false, reason: `Claude is off for this session: ${provider.offReason}. Reload the page to be asked again.` }
+        : import.meta.env.VITE_HOSTED
+          ? { live: false, reason: 'Claude isn’t available in this view. Open the page in claude.ai (not a downloaded copy) and allow Claude when asked.' }
+          : { live: false, reason: 'Demo AI: add a Claude API key under Canvas → AI connection.' }
   const [preview, setPreview] = useState<{ msgId: string; project: Project } | null>(null)
   const [built, setBuilt] = useState<AppSpec | null>(() => {
     const b = readJSON<AppSpec>(buildKey(projectId))
     // Builds saved before incremental updates existed
     return b ? { ...b, buildId: b.buildId ?? `b${b.builtAt}`, version: b.version ?? 1 } : null
   })
-  const [building, setBuilding] = useState<{ spec: AppSpec; mode: 'build' | 'update' | 'rebuild'; pending?: boolean; ai?: boolean; startedAt?: number; error?: string; designing?: string[] } | null>(null)
+  const [building, setBuilding] = useState<{ spec: AppSpec; mode: 'build' | 'update' | 'rebuild'; pending?: boolean; ai?: boolean; startedAt?: number; error?: string; designing?: string[]; noAiReason?: string } | null>(null)
+  const [upToDate, setUpToDate] = useState(false)
   const buildSeq = useRef(0)
   const [instrOpen, setInstrOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -338,7 +349,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
   const scopeDetail = effectiveScope === 'block' && selectedBlock ? selectedBlock.data.name : effectiveScope === 'workflow' && activeWorkflow ? activeWorkflow.name : project.appName
 
   /* ------------------------- build ------------------------- */
-  const build = (mode: 'update' | 'rebuild' = 'update', instructionsOverride?: string) => {
+  const build = (mode: 'update' | 'rebuild' | 'redesign' = 'update', instructionsOverride?: string) => {
     if (preview) setPreview(null)
     if (!project.nodes.some(isBlock)) {
       setTab('assistant')
@@ -353,14 +364,14 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     let spec: AppSpec
     let buildMode: 'build' | 'update' | 'rebuild'
     let redesign: Set<string> | undefined
-    if (built && mode === 'update') {
-      spec = updateApp(built, clean, messages)
+    if (built && (mode === 'update' || mode === 'redesign')) {
+      spec = updateApp(built, clean, messages, mode === 'redesign')
       if (!spec.changes?.length) {
-        // Nothing the app depends on changed (e.g. blocks were only moved)
+        // Nothing the app depends on changed (e.g. blocks were only moved): say so instead of silently skipping Claude
         const same = { ...built, fingerprint: spec.fingerprint }
         setBuilt(same)
         writeJSON(buildKey(projectId), same)
-        setView('preview')
+        setUpToDate(true)
         return
       }
       buildMode = 'update'
@@ -375,7 +386,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     const needsAI = !!ai && (!redesign || redesign.size > 0)
     if (!ai) spec = { ...spec, notes: ['Built without AI: the app uses built-in templates and sample data. Open this page in claude.ai to have Claude design and run it.', ...spec.notes] }
     const designing = redesign ? [...redesign] : spec.workflows.map((w) => w.id)
-    setBuilding({ spec, mode: buildMode, pending: needsAI, ai: needsAI, startedAt: Date.now(), designing })
+    const startedAt = Date.now()
+    setBuilding({ spec, mode: buildMode, pending: needsAI, ai: needsAI, startedAt, designing, noAiReason: ai ? undefined : aiStatus.reason })
     if (!needsAI) return
     // What the user said to the assistant is part of the brief
     const chatNotes = messages
@@ -386,7 +398,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       .then((designed) => {
         if (seq !== buildSeq.current) return
         const qs = designed.workflows.flatMap((w) => (w.design?.questions ?? []).map((q) => q.question))
-        const notes = ['Designed by Claude from your flowchart, connections and instructions.', ...(qs.length ? [`Claude asked: ${qs.join(' ')}`] : [])]
+        const secs = Math.round((Date.now() - startedAt) / 1000)
+        const notes = [`Designed by Claude in ${secs}s from your flowchart, connections and instructions.`, ...(qs.length ? [`Claude asked: ${qs.join(' ')}`] : [])]
         setBuilding((b) => (b ? { ...b, spec: { ...designed, notes: [...notes, ...designed.notes] }, pending: false } : b))
       })
       .catch((e: Error) => {
@@ -479,6 +492,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           }}
           onSettings={() => setSettingsOpen(true)}
           live={provider.live}
+          aiStatus={aiStatus}
           compact={isMobile}
           projectsMenu={projectsMenu}
         />
@@ -664,7 +678,38 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           }
         }}
       />
-      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} />}
+      <Modal open={upToDate} onClose={() => setUpToDate(false)} width={480}>
+        <div className="px-6 pb-2 pt-5">
+          <h2 className="text-[17px] font-semibold text-slate-900">Nothing has changed since version {built?.version}</h2>
+          <p className="mt-1.5 text-[13px] leading-relaxed text-slate-500">
+            Your flowchart and instructions are the same as when this version was built, so Claude wasn’t asked again and the app is up to date.
+            {aiStatus.live ? ' To have Claude rethink the whole design anyway, redesign it. Your files, results and decisions are kept.' : ` ${aiStatus.reason}`}
+          </p>
+        </div>
+        <div className="mt-3 flex justify-end gap-2 border-t border-slate-100 bg-slate-50/60 px-6 py-3">
+          {aiStatus.live && (
+            <button
+              onClick={() => {
+                setUpToDate(false)
+                build('redesign')
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[13px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Redesign with Claude
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setUpToDate(false)
+              setView('preview')
+            }}
+            className="rounded-xl bg-indigo-600 px-4 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-indigo-700"
+          >
+            Open the app
+          </button>
+        </div>
+      </Modal>
+      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} />}
     </div>
   )
 }

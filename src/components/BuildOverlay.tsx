@@ -18,6 +18,8 @@ interface Props {
   designing?: string[]
   /** Answers to Claude's questions: the app is designed again with them */
   onAnswer?: (answers: { question: string; answer: string }[]) => void
+  /** Why Claude wasn't used, when it wasn't */
+  noAiReason?: string
 }
 
 const SECTION_NAME: Record<string, string> = {
@@ -51,7 +53,7 @@ const KIND_NAME: Record<string, string> = {
  * 1) reading the flowchart (instant, local), 2) the Claude request (live timer,
  * then what Claude understood and designed), 3) opening the preview.
  */
-export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedAt, error, designing, onAnswer }: Props) {
+export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedAt, error, designing, onAnswer, noAiReason }: Props) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!pending) return
@@ -62,7 +64,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
   // Without Claude (or when nothing needs redesigning) there is nothing to read: continue on our own
   const claudeDone = ai && !pending
   const designed = spec.workflows.filter((w) => w.design && (!designing || designing.includes(w.id)))
-  const needsReading = claudeDone && !error && designed.length > 0
+  const needsReading = (claudeDone && !error && designed.length > 0) || !!noAiReason || !!error
   const questions = claudeDone && !error ? designed.flatMap((w) => w.design!.questions) : []
   const asking = questions.length > 0 && !!onAnswer
   const [choice, setChoice] = useState<Record<number, number | 'other'>>({})
@@ -199,7 +201,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
             </Step>
           ) : (
             <Step state="skipped" title="Claude wasn’t used">
-              <Line>No live AI in this view, so the app uses built-in templates and sample data. Open the page in claude.ai to have Claude design and run it.</Line>
+              <Line tone="error">{noAiReason ?? 'No live AI in this view.'} The app was built from built-in templates and sample data instead.</Line>
             </Step>
           )}
 
@@ -263,7 +265,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
         )}
         {needsReading && !asking && (
           <div className="flex shrink-0 items-center justify-end gap-3 border-t border-slate-100 bg-slate-50/70 px-6 py-3 md:px-7">
-            <span className="text-[12px] text-slate-500">Check Claude understood it right before you run anything.</span>
+            <span className="text-[12px] text-slate-500">{noAiReason ? 'Built without Claude.' : error ? 'Claude’s design failed; built from templates.' : 'Check Claude understood it right before you run anything.'}</span>
             <button onClick={onDone} className="rounded-xl bg-indigo-600 px-4 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-indigo-700">
               Open the app
             </button>

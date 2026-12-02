@@ -59,6 +59,8 @@ export class HostedClaudeProvider implements AIProvider {
   readonly live = true
   private fallback = new MockAIProvider()
   private off = false
+  /** Why Claude was switched off for this session, if it was */
+  offReason?: string
   private sample: SampleFn
 
   constructor(sample: SampleFn) {
@@ -77,6 +79,7 @@ export class HostedClaudeProvider implements AIProvider {
     } catch (e) {
       const code = (e as SampleError)?.code ?? 'upstream_error'
       if (FATAL.has(code)) {
+        this.offReason = code === 'not_granted' ? 'access to Claude wasn’t allowed for this page' : 'Claude isn’t enabled for this account'
         this.off = true
         const res = await fallback()
         return { ...res, text: `Claude isn’t available here (${code === 'not_granted' ? 'access wasn’t allowed' : 'not enabled for this account'}), so the demo assistant answered instead.\n\n${res.text}` }
@@ -99,7 +102,10 @@ export class HostedClaudeProvider implements AIProvider {
       return await this.sample.json<T>(prompt, { modelTier: 'default', cache: false })
     } catch (e) {
       const code = (e as SampleError)?.code ?? 'upstream_error'
-      if (FATAL.has(code)) this.off = true
+      if (FATAL.has(code)) {
+        this.off = true
+        this.offReason = code === 'not_granted' ? 'access to Claude wasn’t allowed for this page' : 'Claude isn’t enabled for this account'
+      }
       const msg: Record<string, string> = {
         not_granted: 'Claude access wasn’t allowed for this page.',
         sampling_disabled: 'Claude isn’t enabled for this account.',

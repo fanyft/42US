@@ -295,7 +295,7 @@ function kindOf(b: SpecBlock, wf: SpecWorkflow): ChangeKind {
 
 export function diffSpecs(prev: AppSpec, next: AppSpec): SpecChange[] {
   const out: SpecChange[] = []
-  if (prev.name !== next.name || (prev.instructions ?? prev.purpose) !== (next.instructions ?? next.purpose) || prev.accent !== next.accent)
+  if (prev.name !== next.name || (prev.instructions ?? prev.purpose) !== (next.instructions ?? next.purpose))
     out.push({ type: 'changed', kind: 'app', id: 'app', name: 'App name or instructions' })
   const prevWf = new Map(prev.workflows.map((w) => [w.id, w]))
   const nextWf = new Map(next.workflows.map((w) => [w.id, w]))
@@ -335,10 +335,15 @@ export function diffSpecs(prev: AppSpec, next: AppSpec): SpecChange[] {
 }
 
 /** Builds the next version of an app from the previous one, keeping identities stable. */
-export function updateApp(prev: AppSpec, project: Project, chat: ChatMessage[] = []): AppSpec {
+export function updateApp(prev: AppSpec, project: Project, chat: ChatMessage[] = [], forceRedesign = false): AppSpec {
   const next = compileApp(project, chat)
   alignWorkflows(prev, next)
   const changes = diffSpecs(prev, next)
+  // "Redesign with Claude": every workflow goes back to Claude, files and results are kept
+  if (forceRedesign) {
+    const all = changes.length ? changes : [{ type: 'changed' as const, kind: 'app' as const, id: 'app', name: 'Redesigned with Claude' }]
+    return { ...next, aiBuilt: prev.aiBuilt, buildId: prev.buildId, version: prev.version + 1, changes: all }
+  }
   // Keep Claude's design for workflows the update didn't touch
   // (a change to the app's name or instructions affects every workflow's design)
   const appChanged = changes.some((c) => c.kind === 'app')
@@ -365,7 +370,7 @@ const KIND_LABEL: Record<ChangeKind, string> = {
 }
 
 export function describeChange(c: SpecChange): string {
-  if (c.kind === 'app') return 'Updated the app name or instructions (every workflow is redesigned)'
+  if (c.kind === 'app') return c.name === 'Redesigned with Claude' ? 'Redesigned every workflow with Claude' : 'Updated the app name or instructions (every workflow is redesigned)'
   const verb = c.type === 'added' ? 'Added' : c.type === 'removed' ? 'Removed' : 'Updated'
   return `${verb} ${KIND_LABEL[c.kind]} “${c.name}”`
 }

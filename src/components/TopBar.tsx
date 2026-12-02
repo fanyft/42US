@@ -21,6 +21,7 @@ interface Props {
   onClear: () => void
   onSettings: () => void
   live: boolean
+  aiStatus?: { live: boolean; reason?: string }
   compact?: boolean
   projectsMenu?: React.ReactNode
 }
@@ -68,6 +69,15 @@ export default function TopBar(p: Props) {
           <Redo2 size={16} />
         </IconBtn>
       </div>}
+      {p.aiStatus && (
+        <span
+          title={p.aiStatus.live ? 'Claude designs and runs the app' : p.aiStatus.reason}
+          className={`flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11.5px] font-medium ${p.aiStatus.live ? 'bg-green-50 text-green-700' : 'bg-slate-100 text-slate-500'}`}
+        >
+          <span className={`h-1.5 w-1.5 rounded-full ${p.aiStatus.live ? 'bg-green-500' : 'bg-slate-400'}`} />
+          {!p.compact && (p.aiStatus.live ? 'Claude' : 'No AI')}
+        </span>
+      )}
       {!p.compact && <span className="flex items-center gap-1 text-[12px] text-slate-400">
         {p.savedAt ? <Check size={13} /> : <Cloud size={13} />} {p.savedAt ? 'Saved locally' : 'Not saved yet'}
       </span>}
