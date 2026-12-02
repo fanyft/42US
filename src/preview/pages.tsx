@@ -12,6 +12,7 @@ import {
   FolderOpen,
   Globe,
   Loader2,
+  RefreshCw,
   Pencil,
   Play,
   Send,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react'
 import type { SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
 import { metaFor, type Item } from '../build/sampleData'
+import { sampleFileName } from '../build/files'
 import { firstResultPage, templateOf, uploadPage, useApp } from './state'
 
 /* ---------------------------- shared ---------------------------- */
@@ -118,8 +120,9 @@ export function OutputButtons({ wf }: { wf: SpecWorkflow }) {
 
 /** Says whether results came from the user's files or are sample data. */
 export function SourceNote({ wf }: { wf: SpecWorkflow }) {
-  const { state, go } = useApp()
+  const { state, go, kitFor } = useApp()
   const s = state[wf.id]
+  const kit = kitFor(wf)
   if (s.status !== 'done') return null
   const up = uploadPage(wf)
   if (s.source === 'files')
@@ -127,8 +130,22 @@ export function SourceNote({ wf }: { wf: SpecWorkflow }) {
       <div className="mb-4 flex items-start gap-2 rounded-xl border border-green-200 bg-green-50 px-3.5 py-2.5 text-[12.5px] text-green-900">
         <FileText size={15} className="mt-px shrink-0" />
         <span>
-          <b className="font-semibold">Results from your files</b> ({s.files.join(', ')}). {s.summary}{s.missing?.length ? ` Not provided: ${s.missing.join(', ')}.` : ''}
+          <b className="font-semibold">{kit && s.files.length > 0 && s.files.every((f) => kit.files.some((k) => sampleFileName(k) === f)) ? 'Results from Claude’s sample files' : 'Results from your files'}</b> ({s.files.join(', ')}). {s.summary}{s.missing?.length ? ` Not provided: ${s.missing.join(', ')}.` : ''}
           {s.runNote && <b className="mt-1 block font-semibold text-amber-800">{s.runNote}</b>}
+          {kit && kit.expected.length > 0 && s.files.some((f) => kit.files.some((k) => sampleFileName(k) === f)) && (
+            <details className="mt-1.5">
+              <summary className="cursor-pointer font-semibold">Answer key: what a correct run should find ({kit.expected.length})</summary>
+              <ul className="mt-1 space-y-0.5">
+                {kit.expected.map((e, i) => (
+                  <li key={i}>
+                    • <b className="font-medium">{e.title}</b>
+                    {e.detail ? `: ${e.detail}` : ''}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-1 text-green-800/80">Claude found {s.items.length} result{s.items.length === 1 ? '' : 's'} in this run. Compare them with the list above.</div>
+            </details>
+          )}
         </span>
       </div>
     )
@@ -149,9 +166,11 @@ export function SourceNote({ wf }: { wf: SpecWorkflow }) {
 /* ---------------------------- upload ---------------------------- */
 
 export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkflow; bare?: boolean }) {
-  const { state, addFiles, removeFile, run, browse, spec } = useApp()
+  const { state, addFiles, removeFile, run, browse, spec, kitFor, addKitFiles, downloadSample, regenerateSamples, regenerating, canGenerate } = useApp()
   const s = state[wf.id]
   const meta = metaFor(wf)
+  const kit = kitFor(wf)
+  const kitFiles = kit ? kit.files.map((f) => ({ name: sampleFileName(f), about: f.about })) : []
   const input = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
   const docText = wf.inputs.map((i) => i.instructions).join(' ')
@@ -177,6 +196,49 @@ export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkfl
           <div className="mt-1.5 text-[11.5px] text-slate-400">Add them all here. Claude works out which file is which when you run.</div>
         </div>
       )}
+      {kit ? (
+        <div className="mb-4 rounded-2xl border border-violet-200 bg-violet-50/60 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Sparkles size={15} className="text-violet-600" />
+            <span className="flex-1 text-[13px] font-semibold text-slate-800">Sample files created by Claude</span>
+            {canGenerate && (
+              <Btn small disabled={regenerating[wf.id]} onClick={() => regenerateSamples(wf)}>
+                {regenerating[wf.id] ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} New sample files
+              </Btn>
+            )}
+          </div>
+          <p className="mt-1 text-[12px] text-slate-500">
+            Realistic, fictional files for this workflow with {kit.expected.length} issue{kit.expected.length === 1 ? '' : 's'} planted for the app to find. They’re added below; click Run to process them like real documents.
+          </p>
+          <ul className="mt-2 space-y-1">
+            {kitFiles.map((f) => (
+              <li key={f.name} className="flex items-center gap-2 text-[12.5px]">
+                <FileText size={14} className="shrink-0 text-violet-500" />
+                <span className="font-medium text-slate-700">{f.name}</span>
+                <span className="min-w-0 flex-1 truncate text-slate-400">{f.about}</span>
+                <button onClick={() => downloadSample(wf, f.name)} className="shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-violet-700 hover:bg-violet-100">
+                  Download
+                </button>
+              </li>
+            ))}
+          </ul>
+          {kitFiles.some((f) => !s.files.includes(f.name)) && (
+            <button onClick={() => addKitFiles(wf)} className="mt-2 text-[12px] font-medium text-violet-700 hover:underline">
+              Add them to this run
+            </button>
+          )}
+        </div>
+      ) : (
+        canGenerate && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-dashed border-violet-300 px-4 py-3 text-[12.5px] text-slate-600">
+            <Sparkles size={14} className="text-violet-600" />
+            <span className="flex-1">No documents to hand? Claude can create realistic sample files for this workflow, with issues planted to find.</span>
+            <Btn small disabled={regenerating[wf.id]} onClick={() => regenerateSamples(wf)}>
+              {regenerating[wf.id] ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} Create sample files
+            </Btn>
+          </div>
+        )
+      )}
       <div
         onDragOver={(e) => {
           e.preventDefault()
@@ -200,9 +262,11 @@ export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkfl
         <div className="mt-1 text-[12.5px] text-slate-500">Accepted: {accepts} · up to 50 MB each</div>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button onClick={() => addFiles(wf.id, meta.fileNames)} className="text-[12.5px] font-medium underline-offset-2 hover:underline" style={{ color: spec.accent }}>
-          Use sample files
-        </button>
+        {!kit && (
+          <button onClick={() => addFiles(wf.id, meta.fileNames)} className="text-[12.5px] font-medium underline-offset-2 hover:underline" style={{ color: spec.accent }}>
+            Use sample files
+          </button>
+        )}
         {wf.pullConnectors.map((c) => (
           <Btn key={c.id} small onClick={() => browse(wf, c)}>
             <Globe size={13} /> Browse {c.fields.tool || c.name}
@@ -217,7 +281,10 @@ export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkfl
               <FileIcon name={f} />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px] font-medium text-slate-800">{f}</div>
-                <div className="text-[11.5px] text-slate-400">{s.status === 'done' ? 'Processed' : 'Ready to process'}</div>
+                <div className="text-[11.5px] text-slate-400">
+                  {kitFiles.some((k) => k.name === f) ? 'Sample from Claude · ' : ''}
+                  {s.status === 'done' ? 'Processed' : 'Ready to process'}
+                </div>
               </div>
               {s.status === 'done' ? <Check size={16} className="text-green-600" /> : (
                 <button onClick={() => removeFile(wf.id, f)} className="rounded-md p-1 text-slate-400 hover:bg-slate-100">

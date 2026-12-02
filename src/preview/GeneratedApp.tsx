@@ -29,8 +29,8 @@ import { describeChange, type AppSpec, type PageKind, type SpecBlock, type SpecC
 import type { Item } from '../build/sampleData'
 import { readJSON, writeJSON } from '../state/projects'
 import { metaFor, generateItems } from '../build/sampleData'
-import { buildFromDoc, buildOutput, download } from '../build/files'
-import { analyzeFiles, generateOutputDoc, type OutputDoc } from '../build/design'
+import { buildFromDoc, buildOutput, download, sampleFileName, sampleInputToFile } from '../build/files'
+import { analyzeFiles, generateOutputDoc, generateSampleInputs, type OutputDoc, type SampleKit } from '../build/design'
 import { extractText } from '../build/fileText'
 import type { AIProvider } from '../ai/types'
 import { AppContext, firstResultPage, outputsOnPage, uploadPage, useApp as useAppCtx, type AppCtx, type Route, type WfState } from './state'
@@ -82,7 +82,17 @@ type Modal =
 
 const freshWf = (): WfState => ({ files: [], status: 'empty', items: [], generated: {}, sent: {} })
 
-const initState = (spec: AppSpec): Record<string, WfState> => Object.fromEntries(spec.workflows.map((w) => [w.id, freshWf()]))
+/** Claude's sample files for a workflow (regenerated ones take precedence) and their file names. */
+const kitOf = (wf: SpecWorkflow, s?: WfState): SampleKit | undefined => s?.sampleKit ?? wf.sampleKit
+const kitNames = (kit?: SampleKit) => (kit ? kit.files.map(sampleFileName) : [])
+
+/** A fresh workflow state, with Claude's sample files already loaded so the app can be run straight away. */
+const preloaded = (wf: SpecWorkflow, s: WfState = freshWf()): WfState => {
+  const names = kitNames(kitOf(wf, s))
+  return names.length && !s.files.length && s.status === 'empty' ? { ...s, files: names, status: 'ready' } : s
+}
+
+const initState = (spec: AppSpec): Record<string, WfState> => Object.fromEntries(spec.workflows.map((w) => [w.id, preloaded(w)]))
 
 function decisionPathFor(wf: SpecWorkflow, items: Item[]): string | undefined {
   const d = wf.decisions[0]
@@ -116,7 +126,7 @@ function reconcile(prev: Record<string, WfState>, spec: AppSpec, changes: SpecCh
     }
     const touchedOutputs = new Set(mine.filter((c) => c.kind === 'output').map((c) => c.id))
     if (touchedOutputs.size) st = { ...st, generated: Object.fromEntries(Object.entries(st.generated).filter(([k]) => !touchedOutputs.has(k))) }
-    next[wf.id] = st
+    next[wf.id] = preloaded(wf, st)
   }
   return next
 }
@@ -219,12 +229,46 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
     return next ? { kind: 'page', pageId: next.id } : wf.outputs.length ? { kind: 'outputs', wfId: wf.id } : { kind: 'home' }
   }
 
+  /** Builds (once) the real File for one of Claude's sample inputs. */
+  const kitFile = (wf: SpecWorkflow, name: string): File | undefined => {
+    const kit = kitOf(wf, stateRef.current[wf.id])
+    const input = kit?.files.find((f) => sampleFileName(f) === name)
+    if (!input) return undefined
+    const m = fileObjs.current.get(wf.id) ?? new Map<string, File>()
+    const made = m.get(`kit:${kit!.createdAt}:${name}`) ?? sampleInputToFile(input)
+    m.set(`kit:${kit!.createdAt}:${name}`, made)
+    fileObjs.current.set(wf.id, m)
+    return made
+  }
+
+  const [regenerating, setRegenerating] = useState<Record<string, boolean>>({})
+  const regenerateSamples = useCallback(
+    async (wf: SpecWorkflow) => {
+      if (!ai?.json) return
+      setRegenerating((r) => ({ ...r, [wf.id]: true }))
+      try {
+        const out = await generateSampleInputs(ai, app ?? { appName: spec.name, appInstructions: '' }, { ...spec, workflows: [wf] })
+        const kit = out.workflows[0].sampleKit
+        if (kit) {
+          const old = kitNames(kitOf(wf, stateRef.current[wf.id]))
+          patch(wf.id, (s) => ({ ...s, sampleKit: kit, files: [...s.files.filter((f) => !old.includes(f)), ...kitNames(kit)], status: s.status === 'done' ? 'done' : 'ready' }))
+          toast(`Claude created ${kit.files.length} new sample file(s)`)
+        }
+      } catch (e) {
+        toast(`Couldn’t create sample files: ${(e as Error).message}`)
+      } finally {
+        setRegenerating((r) => ({ ...r, [wf.id]: false }))
+      }
+    },
+    [ai, app, spec, patch, toast],
+  )
+
   const runWorkflow = useCallback(
     async (wfId: string) => {
       const wf = spec.workflows.find((w) => w.id === wfId)!
       const names = stateRef.current[wfId]?.files ?? []
       const objs = fileObjs.current.get(wfId) ?? new Map<string, File>()
-      const real = names.map((n) => objs.get(n)).filter((f): f is File => !!f)
+      const real = names.map((n) => objs.get(n) ?? kitFile(wf, n)).filter((f): f is File => !!f)
       const live = !!ai?.json && real.length > 0
       const startedAt = Date.now()
       patch(wfId, (s) => ({ ...s, status: 'running', generated: {}, docs: {}, files: s.files.length ? s.files : metaFor(wf).fileNames }))
@@ -232,7 +276,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
 
       if (!live) {
         const items = generateItems(wf)
-        const why = !names.length || names.every((n) => metaFor(wf).fileNames.includes(n))
+        const why = !names.length || names.every((n) => metaFor(wf).fileNames.includes(n) && !kitNames(kitOf(wf, stateRef.current[wfId])).includes(n))
           ? 'These come from the sample files.'
           : !ai?.json
             ? 'Claude isn’t connected in this view, so your files weren’t read.'
@@ -354,8 +398,20 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       markSent: (wfId, cid) => patch(wfId, (s) => ({ ...s, sent: { ...s.sent, [cid]: Date.now() } })),
       send: (wf, c) => withConnection(c.fields.tool || c.name, () => setModal({ kind: 'send', wf, connector: c })),
       browse: (wf, c) => withConnection(c.fields.tool || c.name, () => setModal({ kind: 'browse', wf, connector: c, picked: [] })),
+      kitFor: (wf) => kitOf(wf, state[wf.id]),
+      addKitFiles: (wf) => {
+        const names = kitNames(kitOf(wf, state[wf.id]))
+        if (names.length) patch(wf.id, (s) => ({ ...s, files: [...new Set([...s.files, ...names])], status: s.status === 'done' ? 'done' : 'ready' }))
+      },
+      downloadSample: (wf, name) => {
+        const f = kitFile(wf, name)
+        if (f) download(f, name).then((r) => r === 'unavailable' && toast('Downloads aren’t available in this view'))
+      },
+      regenerateSamples: (wf) => void regenerateSamples(wf),
+      regenerating,
+      canGenerate: !!ai?.json,
     }),
-    [spec, state, route, generating, toast, patch, withConnection, navigate, runWorkflow, finishRun, ai, app],
+    [spec, state, route, generating, toast, patch, withConnection, navigate, runWorkflow, finishRun, ai, app, regenerateSamples, regenerating],
   )
 
   const currentWf =

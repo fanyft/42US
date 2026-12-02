@@ -1,4 +1,4 @@
-import type { OutputDoc } from '../build/design'
+import type { OutputDoc, SampleKit } from '../build/design'
 import { createContext, useContext } from 'react'
 import type { AppSpec, SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
 import type { Item, ItemStatus } from '../build/sampleData'
@@ -27,6 +27,8 @@ export interface WfState {
   figures?: Record<string, string>
   /** Per-section state such as sign-offs */
   ui?: Record<string, unknown>
+  /** Sample files Claude regenerated in the preview (override the build's) */
+  sampleKit?: SampleKit
 }
 
 /** Built-in subject templates only apply when neither Claude's design nor real files drive the results. */
@@ -53,6 +55,13 @@ export interface AppCtx {
   browse: (wf: SpecWorkflow, connector: SpecBlock) => void
   toast: (msg: string) => void
   generating: Record<string, boolean>
+  /** Claude's sample input files for a workflow */
+  kitFor: (wf: SpecWorkflow) => SampleKit | undefined
+  addKitFiles: (wf: SpecWorkflow) => void
+  downloadSample: (wf: SpecWorkflow, name: string) => void
+  regenerateSamples: (wf: SpecWorkflow) => void
+  regenerating: Record<string, boolean>
+  canGenerate: boolean
 }
 
 export const AppContext = createContext<AppCtx | null>(null)

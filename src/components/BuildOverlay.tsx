@@ -22,11 +22,11 @@ interface Props {
   /** Why Claude wasn't used, when it wasn't */
   noAiReason?: string
   /** Where the three Claude passes are */
-  stage?: 'analyzing' | 'questions' | 'designing' | 'reviewing' | 'done'
+  stage?: 'analyzing' | 'questions' | 'designing' | 'reviewing' | 'sampling' | 'done'
   /** When the current pass started */
   stageStartedAt?: number
   /** Seconds each finished pass took */
-  times?: { analyze?: number; design?: number; review?: number }
+  times?: { analyze?: number; design?: number; review?: number; sample?: number }
   /** Claude's analysis of the flowchart (pass 1) */
   analysis?: FlowAnalysis
   /** What Claude's review changed (pass 3) */
@@ -103,7 +103,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
   }, [pending, needsReading, onDone, error])
 
   const live = stageStartedAt ? Math.max(0, Math.round((now - stageStartedAt) / 1000)) : 0
-  const order = ['analyzing', 'questions', 'designing', 'reviewing', 'done']
+  const order = ['analyzing', 'questions', 'designing', 'reviewing', 'sampling', 'done']
   const after = (x: string) => order.indexOf(st) > order.indexOf(x)
   const blocks = spec.counts.blocks
   const uiBlocks = spec.workflows.flatMap((w) => w.steps.filter((x) => x.type === 'ui'))
@@ -253,11 +253,11 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
               </Step>
 
               <Step
-                state={st === 'reviewing' ? 'active' : st === 'done' && times?.review !== undefined ? 'done' : 'todo'}
-                title={st === 'reviewing' ? `Claude is reviewing its design… ${live}s` : st === 'done' && times?.review !== undefined ? `Claude reviewed its design (${times.review}s)` : 'Review the design'}
+                state={st === 'reviewing' ? 'active' : after('reviewing') && times?.review !== undefined ? 'done' : 'todo'}
+                title={st === 'reviewing' ? `Claude is reviewing its design… ${live}s` : after('reviewing') && times?.review !== undefined ? `Claude reviewed its design (${times.review}s)` : 'Review the design'}
               >
                 {st === 'reviewing' && <Line>Checking every block is covered, decisions and outputs are reachable, columns and figures are consistent, and sample numbers add up.</Line>}
-                {st === 'done' && times?.review !== undefined && (fixes?.length ? (
+                {after('reviewing') && times?.review !== undefined && (fixes?.length ? (
                   <>
                     <Line>Fixed {fixes.length} thing{fixes.length === 1 ? '' : 's'}:</Line>
                     {fixes.map((f, i) => (
@@ -267,6 +267,23 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
                 ) : (
                   <Line>No problems found.</Line>
                 ))}
+              </Step>
+
+              <Step
+                state={st === 'sampling' ? 'active' : st === 'done' && times?.sample !== undefined ? 'done' : st === 'done' && !error && times?.review !== undefined ? 'skipped' : 'todo'}
+                title={st === 'sampling' ? `Claude is creating sample data to run the app… ${live}s` : st === 'done' && times?.sample !== undefined ? `Claude created sample data (${times.sample}s)` : 'Create sample data'}
+              >
+                {st === 'sampling' && <Line>Writing realistic input files for each Document block, with issues planted for the app to find.</Line>}
+                {st === 'done' &&
+                  times?.sample !== undefined &&
+                  spec.workflows
+                    .filter((w) => w.sampleKit && (!designing || designing.includes(w.id)))
+                    .map((w) => (
+                      <div key={w.id} className="mt-1 text-[12.5px] leading-relaxed text-slate-500">
+                        <b className="font-medium text-slate-700">{w.name}:</b> {w.sampleKit!.files.map((f) => f.name).join(', ')} · {w.sampleKit!.expected.length} planted issue{w.sampleKit!.expected.length === 1 ? '' : 's'} to find. They’re loaded on the upload page, ready to run.
+                      </div>
+                    ))}
+                {st === 'done' && times?.sample === undefined && times?.review !== undefined && !error && <Line>Couldn’t create sample files this time; the app’s built-in sample files are used.</Line>}
               </Step>
             </>
           ) : (

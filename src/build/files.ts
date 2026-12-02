@@ -1,4 +1,4 @@
-import type { OutputDoc } from './design'
+import type { OutputDoc, SampleInput } from './design'
 import { writeXlsx, type SheetData } from './office'
 import type { Item } from './sampleData'
 
@@ -255,4 +255,48 @@ ${doc.sections
   .join('\n')}
 </body></html>`
   return { blob: new Blob([html], { type: 'text/html' }), ext: f === 'word' && !import.meta.env.VITE_HOSTED ? 'doc' : 'html' }
+}
+
+/* ---------- sample input files written by Claude ---------- */
+
+
+/** The file name a sample input is rendered under. */
+export function sampleFileName(input: SampleInput): string {
+  const ext = input.name.split('.').pop()?.toLowerCase() ?? ''
+  const base = input.name.replace(/\.[^.]+$/, '')
+  if (input.kind === 'table') return ext === 'csv' || ext === 'xlsx' ? input.name : `${base}.xlsx`
+  return ext === 'pdf' ? input.name : `${base}.pdf`
+}
+
+/** Renders one of Claude's sample inputs as a real file the app can read (PDF, XLSX or CSV). */
+export function sampleInputToFile(input: SampleInput): File {
+  const ext = input.name.split('.').pop()?.toLowerCase() ?? ''
+  if (input.kind === 'table' && input.table) {
+    if (ext === 'csv') {
+      const esc = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+      const sh = input.table.sheets[0]
+      const text = [sh.columns, ...sh.rows].map((r) => r.map(esc).join(',')).join('\r\n')
+      return new File([text], input.name, { type: 'text/csv' })
+    }
+    const name = sampleFileName(input)
+    const bytes = writeXlsx(input.table.sheets.map((sh) => ({ name: sh.name, rows: [{ cells: sh.columns, bold: true }, ...sh.rows.map((r) => ({ cells: r }))] })))
+    return new File([bytes as BlobPart], name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  }
+  const d = input.document ?? { title: input.name, sections: [] }
+  const lines: PdfLine[] = [
+    { text: d.title, size: 15, bold: true },
+    { text: 'SAMPLE DOCUMENT - fictional data created for testing', size: 8, color: [0.7, 0.1, 0.1], gap: 2 },
+  ]
+  for (const sec of d.sections) {
+    if (sec.heading) lines.push({ text: sec.heading, size: 11.5, bold: true, gap: 8 })
+    sec.lines.forEach((l) => wrap(l, 100).forEach((t) => lines.push({ text: t, size: 9.5 })))
+    if (sec.table) {
+      const widths = sec.table.columns.map((c, i) => Math.min(30, Math.max(c.length, ...sec.table!.rows.map((r) => (r[i] ?? '').length))))
+      const fmtRow = (r: string[]) => r.map((v, i) => (v ?? '').slice(0, widths[i]).padEnd(widths[i])).join('  ')
+      lines.push({ text: fmtRow(sec.table.columns), size: 8.5, bold: true, gap: 4 })
+      sec.table.rows.forEach((r) => lines.push({ text: fmtRow(r), size: 8.5 }))
+    }
+  }
+  const name = sampleFileName(input)
+  return new File([makePdf(lines)], name, { type: 'application/pdf' })
 }

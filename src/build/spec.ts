@@ -3,7 +3,7 @@ import { isBlock } from '../types'
 import { getWorkflows } from '../lib/graph'
 import { findTool, sentence } from '../ai/text'
 import type { ChatMessage } from '../ai/types'
-import type { AppTheme, WorkflowDesign } from './design'
+import type { AppTheme, SampleKit, WorkflowDesign } from './design'
 import type { Section } from './sections'
 
 export type Domain = 'fs' | 'tb' | 'invoice' | 'contract' | 'bank' | 'generic'
@@ -57,6 +57,8 @@ export interface SpecWorkflow {
   links: { source: string; target: string; label?: string }[]
   /** Designed by Claude at build time (absent when built without AI) */
   design?: WorkflowDesign
+  /** Sample input files Claude created for this workflow, with what a correct run should find */
+  sampleKit?: SampleKit
 }
 
 export interface AppSpec {
@@ -353,7 +355,7 @@ export function updateApp(prev: AppSpec, project: Project, chat: ChatMessage[] =
     const pw = prevById.get(w.id)
     if (appChanged || touched.has(w.id) || !pw?.design) return w
     // untouched: keep Claude's page plan as it was
-    return { ...w, design: pw.design, pages: pw.pages }
+    return { ...w, design: pw.design, pages: pw.pages, sampleKit: pw.sampleKit }
   })
   return { ...next, aiBuilt: prev.aiBuilt, theme: prev.theme, ...(prev.theme?.accent ? { accent: prev.accent, accentSoft: prev.accentSoft } : {}), buildId: prev.buildId, version: changes.length ? prev.version + 1 : prev.version, changes }
 }

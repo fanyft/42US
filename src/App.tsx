@@ -15,7 +15,7 @@ import { HostedClaudeProvider } from './ai/hosted'
 import { suggestionsFor } from './ai/mock'
 import type { ChatMessage, Proposal, Scope } from './ai/types'
 import { compileApp, fingerprint, updateApp, type AppSpec } from './build/spec'
-import { analyzeFlow, designApp, reviewDesign, type FlowAnalysis } from './build/design'
+import { analyzeFlow, designApp, generateSampleInputs, reviewDesign, type FlowAnalysis } from './build/design'
 import { extractText } from './build/fileText'
 import TopBar from './components/TopBar'
 import BlockLibrary from './components/BlockLibrary'
@@ -85,9 +85,9 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     error?: string
     designing?: string[]
     noAiReason?: string
-    stage?: 'analyzing' | 'questions' | 'designing' | 'reviewing' | 'done'
+    stage?: 'analyzing' | 'questions' | 'designing' | 'reviewing' | 'sampling' | 'done'
     stageStartedAt?: number
-    times?: { analyze?: number; design?: number; review?: number }
+    times?: { analyze?: number; design?: number; review?: number; sample?: number }
     analysis?: FlowAnalysis
     fixes?: string[]
   } | null>(null)
@@ -412,7 +412,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       .map((m) => m.text.slice(0, 400))
     const patch = (p: Partial<NonNullable<typeof building>>) => seq === buildSeq.current && setBuilding((b) => (b ? { ...b, ...p, times: { ...b.times, ...p.times } } : b))
     const secsSince = (t: number) => Math.round((Date.now() - t) / 1000)
-    const times: { analyze?: number; design?: number; review?: number } = {}
+    const times: { analyze?: number; design?: number; review?: number; sample?: number } = {}
 
     // Passes 2 and 3: design from the analysis, then review and correct the design
     const designAndReview = async (analysis?: FlowAnalysis) => {
@@ -441,10 +441,26 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         /* keep the unreviewed design */
       }
       if (seq !== buildSeq.current) return
+      // Pass 4: sample input files for every Document block, with planted issues and an answer key
+      const t3 = Date.now()
+      patch({ spec: reviewed, stage: 'sampling', stageStartedAt: t3, fixes, times: { review: times.review } })
+      let withSamples = reviewed
+      try {
+        withSamples = await generateSampleInputs(ai!, clean, reviewed, analysis, redesign)
+        times.sample = secsSince(t3)
+      } catch {
+        /* the app still works with the built-in sample files */
+      }
+      if (seq !== buildSeq.current) return
       const total = secsSince(startedAt)
-      const parts = [times.analyze !== undefined && `study ${times.analyze}s`, `design ${times.design}s`, times.review !== undefined && `review ${times.review}s`].filter(Boolean).join(', ')
-      const notes = [`Designed by Claude in ${total}s (${parts}) from your flowchart, connections and instructions.`, ...(fixes.length ? [`Claude’s review fixed: ${fixes.join('; ')}`] : [])]
-      patch({ spec: { ...reviewed, notes: [...notes, ...reviewed.notes] }, stage: 'done', pending: false, fixes, times: { review: times.review } })
+      const parts = [times.analyze !== undefined && `study ${times.analyze}s`, `design ${times.design}s`, times.review !== undefined && `review ${times.review}s`, times.sample !== undefined && `sample data ${times.sample}s`].filter(Boolean).join(', ')
+      const kits = withSamples.workflows.filter((w) => w.sampleKit && (!redesign || redesign.has(w.id)))
+      const notes = [
+        `Designed by Claude in ${total}s (${parts}) from your flowchart, connections and instructions.`,
+        ...(fixes.length ? [`Claude’s review fixed: ${fixes.join('; ')}`] : []),
+        ...(kits.length ? [`Claude created ${kits.reduce((n, w) => n + w.sampleKit!.files.length, 0)} sample input file(s) with ${kits.reduce((n, w) => n + w.sampleKit!.expected.length, 0)} planted issue(s) to find.`] : []),
+      ]
+      patch({ spec: { ...withSamples, notes: [...notes, ...withSamples.notes] }, stage: 'done', pending: false, times: { sample: times.sample } })
     }
 
     // Pass 1: study the flowchart and raise questions before designing anything
