@@ -15,7 +15,7 @@ import { HostedClaudeProvider } from './ai/hosted'
 import { suggestionsFor } from './ai/mock'
 import type { ChatMessage, Proposal, Scope } from './ai/types'
 import { compileApp, fingerprint, updateApp, type AppSpec } from './build/spec'
-import { designApp } from './build/design'
+import { analyzeFlow, designApp, reviewDesign, type FlowAnalysis } from './build/design'
 import { extractText } from './build/fileText'
 import TopBar from './components/TopBar'
 import BlockLibrary from './components/BlockLibrary'
@@ -76,7 +76,22 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     // Builds saved before incremental updates existed
     return b ? { ...b, buildId: b.buildId ?? `b${b.builtAt}`, version: b.version ?? 1 } : null
   })
-  const [building, setBuilding] = useState<{ spec: AppSpec; mode: 'build' | 'update' | 'rebuild'; pending?: boolean; ai?: boolean; startedAt?: number; error?: string; designing?: string[]; noAiReason?: string } | null>(null)
+  const [building, setBuilding] = useState<{
+    spec: AppSpec
+    mode: 'build' | 'update' | 'rebuild'
+    pending?: boolean
+    ai?: boolean
+    startedAt?: number
+    error?: string
+    designing?: string[]
+    noAiReason?: string
+    stage?: 'analyzing' | 'questions' | 'designing' | 'reviewing' | 'done'
+    stageStartedAt?: number
+    times?: { analyze?: number; design?: number; review?: number }
+    analysis?: FlowAnalysis
+    fixes?: string[]
+  } | null>(null)
+  const continueBuild = useRef<(() => void) | null>(null)
   const [upToDate, setUpToDate] = useState(false)
   const buildSeq = useRef(0)
   const [instrOpen, setInstrOpen] = useState(false)
@@ -387,24 +402,67 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     if (!ai) spec = { ...spec, notes: ['Built without AI: the app uses built-in templates and sample data. Open this page in claude.ai to have Claude design and run it.', ...spec.notes] }
     const designing = redesign ? [...redesign] : spec.workflows.map((w) => w.id)
     const startedAt = Date.now()
-    setBuilding({ spec, mode: buildMode, pending: needsAI, ai: needsAI, startedAt, designing, noAiReason: ai ? undefined : aiStatus.reason })
+    setBuilding({ spec, mode: buildMode, pending: needsAI, ai: needsAI, startedAt, designing, noAiReason: ai ? undefined : aiStatus.reason, stage: needsAI ? 'analyzing' : 'done', stageStartedAt: startedAt, times: {} })
+    continueBuild.current = null
     if (!needsAI) return
     // What the user said to the assistant is part of the brief
     const chatNotes = messages
       .filter((m) => m.role === 'user')
       .slice(-12)
       .map((m) => m.text.slice(0, 400))
-    designApp(ai!, clean, spec, chatNotes, redesign)
-      .then((designed) => {
+    const patch = (p: Partial<NonNullable<typeof building>>) => seq === buildSeq.current && setBuilding((b) => (b ? { ...b, ...p, times: { ...b.times, ...p.times } } : b))
+    const secsSince = (t: number) => Math.round((Date.now() - t) / 1000)
+    const times: { analyze?: number; design?: number; review?: number } = {}
+
+    // Passes 2 and 3: design from the analysis, then review and correct the design
+    const designAndReview = async (analysis?: FlowAnalysis) => {
+      const t1 = Date.now()
+      patch({ stage: 'designing', stageStartedAt: t1, pending: true, analysis })
+      let designed: AppSpec
+      try {
+        designed = await designApp(ai!, clean, spec, chatNotes, redesign, analysis)
+      } catch (e) {
+        const msg = (e as Error).message
+        patch({ spec: { ...spec, notes: [`Claude couldn’t design the app (${msg}); built-in templates were used.`, ...spec.notes] }, pending: false, stage: 'done', error: msg })
+        return
+      }
+      if (seq !== buildSeq.current) return
+      times.design = secsSince(t1)
+      const t2 = Date.now()
+      patch({ spec: designed, stage: 'reviewing', stageStartedAt: t2, times: { design: times.design } })
+      let reviewed = designed
+      let fixes: string[] = []
+      try {
+        const r = await reviewDesign(ai!, clean, designed, analysis, redesign)
+        reviewed = r.spec
+        fixes = r.fixes
+        times.review = secsSince(t2)
+      } catch {
+        /* keep the unreviewed design */
+      }
+      if (seq !== buildSeq.current) return
+      const total = secsSince(startedAt)
+      const parts = [times.analyze !== undefined && `study ${times.analyze}s`, `design ${times.design}s`, times.review !== undefined && `review ${times.review}s`].filter(Boolean).join(', ')
+      const notes = [`Designed by Claude in ${total}s (${parts}) from your flowchart, connections and instructions.`, ...(fixes.length ? [`Claude’s review fixed: ${fixes.join('; ')}`] : [])]
+      patch({ spec: { ...reviewed, notes: [...notes, ...reviewed.notes] }, stage: 'done', pending: false, fixes, times: { review: times.review } })
+    }
+
+    // Pass 1: study the flowchart and raise questions before designing anything
+    analyzeFlow(ai!, clean, spec, chatNotes, redesign)
+      .then((analysis) => {
         if (seq !== buildSeq.current) return
-        const qs = designed.workflows.flatMap((w) => (w.design?.questions ?? []).map((q) => q.question))
-        const secs = Math.round((Date.now() - startedAt) / 1000)
-        const notes = [`Designed by Claude in ${secs}s from your flowchart, connections and instructions.`, ...(qs.length ? [`Claude asked: ${qs.join(' ')}`] : [])]
-        setBuilding((b) => (b ? { ...b, spec: { ...designed, notes: [...notes, ...designed.notes] }, pending: false } : b))
+        times.analyze = secsSince(startedAt)
+        if (analysis.questions.length) {
+          continueBuild.current = () => void designAndReview(analysis)
+          patch({ stage: 'questions', analysis, pending: false, times: { analyze: times.analyze } })
+          return
+        }
+        patch({ times: { analyze: times.analyze } })
+        void designAndReview(analysis)
       })
-      .catch((e: Error) => {
+      .catch(() => {
         if (seq !== buildSeq.current) return
-        setBuilding((b) => (b ? { ...b, spec: { ...b.spec, notes: [`Claude couldn’t design the app (${e.message}); built-in templates were used.`, ...b.spec.notes] }, pending: false, error: e.message } : b))
+        void designAndReview(undefined)
       })
   }
   /** Saves the answers to Claude's pre-build questions in the app instructions, then builds again with them. */
@@ -709,7 +767,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           </button>
         </div>
       </Modal>
-      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} />}
+      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} stage={building.stage} stageStartedAt={building.stageStartedAt} times={building.times} analysis={building.analysis} fixes={building.fixes} onSkip={() => continueBuild.current?.()} />}
     </div>
   )
 }

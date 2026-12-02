@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, HelpCircle, Loader2, Sparkles } from 'lucide-react'
 import { describeChange, type AppSpec } from '../build/spec'
+import type { FlowAnalysis } from '../build/design'
 
 interface Props {
   spec: AppSpec
@@ -20,6 +21,18 @@ interface Props {
   onAnswer?: (answers: { question: string; answer: string }[]) => void
   /** Why Claude wasn't used, when it wasn't */
   noAiReason?: string
+  /** Where the three Claude passes are */
+  stage?: 'analyzing' | 'questions' | 'designing' | 'reviewing' | 'done'
+  /** When the current pass started */
+  stageStartedAt?: number
+  /** Seconds each finished pass took */
+  times?: { analyze?: number; design?: number; review?: number }
+  /** Claude's analysis of the flowchart (pass 1) */
+  analysis?: FlowAnalysis
+  /** What Claude's review changed (pass 3) */
+  fixes?: string[]
+  /** Continue without answering Claude's questions */
+  onSkip?: () => void
 }
 
 const SECTION_NAME: Record<string, string> = {
@@ -53,7 +66,7 @@ const KIND_NAME: Record<string, string> = {
  * 1) reading the flowchart (instant, local), 2) the Claude request (live timer,
  * then what Claude understood and designed), 3) opening the preview.
  */
-export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedAt, error, designing, onAnswer, noAiReason }: Props) {
+export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, designing, onAnswer, noAiReason, stage, stageStartedAt, times, analysis, fixes, onSkip }: Props) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!pending) return
@@ -64,12 +77,12 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
   // Without Claude (or when nothing needs redesigning) there is nothing to read: continue on our own
   const claudeDone = ai && !pending
   const designed = spec.workflows.filter((w) => w.design && (!designing || designing.includes(w.id)))
-  const needsReading = (claudeDone && !error && designed.length > 0) || !!noAiReason || !!error
-  const questions = claudeDone && !error ? designed.flatMap((w) => w.design!.questions) : []
+  const st = stage ?? (pending ? 'designing' : 'done')
+  const questions = st === 'questions' ? (analysis?.questions ?? []) : []
   const asking = questions.length > 0 && !!onAnswer
+  const needsReading = (claudeDone && !error && designed.length > 0) || !!noAiReason || !!error || asking
   const [choice, setChoice] = useState<Record<number, number | 'other'>>({})
   const [other, setOther] = useState<Record<number, string>>({})
-  const [showPlan, setShowPlan] = useState(false)
   const answerOf = (i: number) => {
     const q = questions[i]
     const c = choice[i] ?? (q.recommended !== undefined ? q.recommended : q.options.length ? 0 : 'other')
@@ -89,7 +102,9 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
     return () => clearTimeout(t)
   }, [pending, needsReading, onDone, error])
 
-  const seconds = startedAt ? Math.max(0, Math.round(((pending ? now : Date.now()) - startedAt) / 1000)) : 0
+  const live = stageStartedAt ? Math.max(0, Math.round((now - stageStartedAt) / 1000)) : 0
+  const order = ['analyzing', 'questions', 'designing', 'reviewing', 'done']
+  const after = (x: string) => order.indexOf(st) > order.indexOf(x)
   const blocks = spec.counts.blocks
   const uiBlocks = spec.workflows.flatMap((w) => w.steps.filter((x) => x.type === 'ui'))
   const docBlocks = spec.workflows.flatMap((w) => w.inputs)
@@ -137,27 +152,64 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
             )}
           </Step>
 
-          {/* 2. The real Claude request */}
+          {/* 2–4. The real Claude passes */}
           {ai ? (
-            <Step
-              state={pending ? 'active' : error ? 'error' : 'done'}
-              title={pending ? `Claude is reading your flowchart and designing the app… ${seconds}s` : error ? 'Claude couldn’t design the app' : asking ? `Claude has ${questions.length === 1 ? 'a question' : 'questions'} before building (${seconds}s)` : `Claude designed the app (${seconds}s)`}
-            >
-              {pending && (
-                <Line>
-                  Sent: every block’s instructions, all connections and decision paths, your app instructions
-                  {designing && designing.length < spec.workflows.length ? ` (for ${designing.length} changed workflow${designing.length === 1 ? '' : 's'} only)` : ''}. This usually takes 20 to 60 seconds.
-                </Line>
-              )}
-              {error && <Line tone="error">{error}. The app was built from built-in templates instead; try again with Update App.</Line>}
-              {asking && (
-                <button onClick={() => setShowPlan((v) => !v)} className="mt-1 text-[12.5px] font-medium text-indigo-600 hover:underline">
-                  {showPlan ? 'Hide Claude’s draft plan' : 'Show Claude’s draft plan'}
-                </button>
-              )}
-              {claudeDone &&
-                !error &&
-                (!asking || showPlan) &&
+            <>
+              <Step
+                state={st === 'analyzing' ? 'active' : analysis ? 'done' : error && !after('analyzing') ? 'error' : 'skipped'}
+                title={st === 'analyzing' ? `Claude is studying your flowchart… ${live}s` : analysis ? `Claude studied your flowchart${times?.analyze !== undefined ? ` (${times.analyze}s)` : ''}` : 'Study the flowchart'}
+              >
+                {st === 'analyzing' && (
+                  <Line>
+                    Working out what every block must do, the data flowing between them, how decisions route and what each output needs
+                    {designing && designing.length < spec.workflows.length ? ` (for ${designing.length} changed workflow${designing.length === 1 ? '' : 's'})` : ''}. Most capable model, thinking hard: this can take a minute or two.
+                  </Line>
+                )}
+                {analysis?.workflows.map((a) => {
+                  const w = spec.workflows.find((x) => x.id === a.id)
+                  return (
+                    <div key={a.id} className="mt-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-[12.5px] leading-relaxed text-slate-600">
+                      <div className="font-semibold text-slate-800">{w?.name ?? 'Workflow'}: {a.goal}</div>
+                      <div className="mt-1 text-slate-500">
+                        Understood {a.steps.length} processing step{a.steps.length === 1 ? '' : 's'}, {a.decisions.length} decision{a.decisions.length === 1 ? '' : 's'}, {a.outputs.length} output{a.outputs.length === 1 ? '' : 's'} and {a.inputs.length} input{a.inputs.length === 1 ? '' : 's'}.
+                      </div>
+                      {a.steps.slice(0, 4).map((x, i) => (
+                        <div key={i} className="mt-1 flex gap-2">
+                          <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-slate-400" />
+                          <span>
+                            <b className="font-medium text-slate-700">{x.block}:</b> {x.does}
+                          </span>
+                        </div>
+                      ))}
+                      {a.assumptions.length > 0 && (
+                        <div className="mt-2">
+                          <div className="font-medium text-slate-700">Claude will assume</div>
+                          {a.assumptions.map((x, i) => (
+                            <div key={i}>• {x}</div>
+                          ))}
+                        </div>
+                      )}
+                      {a.gaps.length > 0 && (
+                        <div className="mt-2 text-amber-800">
+                          <div className="font-medium">Gaps found</div>
+                          {a.gaps.map((x, i) => (
+                            <div key={i}>• {x}</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </Step>
+
+              <Step
+                state={st === 'designing' ? 'active' : st === 'analyzing' || st === 'questions' ? 'todo' : error && !designed.length ? 'error' : 'done'}
+                title={st === 'designing' ? `Claude is designing the app… ${live}s` : error && after('designing') && !designed.length ? 'Claude couldn’t design the app' : after('designing') ? `Claude designed the app${times?.design !== undefined ? ` (${times.design}s)` : ''}` : 'Design the app'}
+              >
+                {st === 'designing' && <Line>Deciding the pages, what goes on each, the results and realistic sample data, from its analysis.</Line>}
+                {error && <Line tone="error">{error.replace(/\.$/, '')}. The app was built from built-in templates instead; try again with Update App.</Line>}
+                {after('designing') &&
+                  !error &&
                 designed.map((w) => (
                   <div key={w.id} className="mt-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
                     <div className="text-[13px] font-semibold text-slate-800">How Claude understood “{w.name}”</div>
@@ -198,7 +250,25 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
                     </div>
                   </div>
                 ))}
-            </Step>
+              </Step>
+
+              <Step
+                state={st === 'reviewing' ? 'active' : st === 'done' && times?.review !== undefined ? 'done' : 'todo'}
+                title={st === 'reviewing' ? `Claude is reviewing its design… ${live}s` : st === 'done' && times?.review !== undefined ? `Claude reviewed its design (${times.review}s)` : 'Review the design'}
+              >
+                {st === 'reviewing' && <Line>Checking every block is covered, decisions and outputs are reachable, columns and figures are consistent, and sample numbers add up.</Line>}
+                {st === 'done' && times?.review !== undefined && (fixes?.length ? (
+                  <>
+                    <Line>Fixed {fixes.length} thing{fixes.length === 1 ? '' : 's'}:</Line>
+                    {fixes.map((f, i) => (
+                      <Line key={i}>• {f}</Line>
+                    ))}
+                  </>
+                ) : (
+                  <Line>No problems found.</Line>
+                ))}
+              </Step>
+            </>
           ) : (
             <Step state="skipped" title="Claude wasn’t used">
               <Line tone="error">{noAiReason ?? 'No live AI in this view.'} The app was built from built-in templates and sample data instead.</Line>
@@ -245,14 +315,14 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
           )}
 
           {/* 3. Local */}
-          <Step state={pending ? 'todo' : asking ? 'todo' : 'done'} title="Prepare the preview">
+          <Step state={pending || asking ? 'todo' : 'done'} title="Prepare the preview">
             {!pending && !asking && <Line>{mode === 'update' ? 'Untouched workflows keep their design, files and review decisions.' : 'Ready.'}</Line>}
           </Step>
         </ol>
 
         {needsReading && asking && (
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-6 py-3 md:px-7">
-            <button onClick={onDone} className="mr-auto rounded-xl px-3 py-2 text-[12.5px] font-medium text-slate-500 hover:bg-slate-100" title="Open the app built with Claude's recommended answers, without saving them">
+            <button onClick={() => (onSkip ? onSkip() : onDone())} className="mr-auto rounded-xl px-3 py-2 text-[12.5px] font-medium text-slate-500 hover:bg-slate-100" title="Continue with Claude's assumptions, without saving answers">
               Skip for now
             </button>
             <button onClick={() => submit(true)} className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[13px] font-medium text-slate-700 hover:bg-slate-50">

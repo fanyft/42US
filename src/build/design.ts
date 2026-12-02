@@ -85,7 +85,7 @@ export function workflowBrief(w: SpecWorkflow): string {
   return `Blocks (in flow order):\n${blocks}\nConnections:\n${links || '- (none)'}`
 }
 
-export function designPrompt(project: Project, workflows: SpecWorkflow[], chatNotes: string[]): string {
+export function designPrompt(project: Project, workflows: SpecWorkflow[], chatNotes: string[], analysis?: FlowAnalysis): string {
   return `You are the developer building a working business application from a flowchart a business user drew. Read the whole flowchart carefully, decide what the application needs, and design it.
 
 Application: ${project.appName}
@@ -93,7 +93,7 @@ Overall instructions from the user: ${project.appInstructions || '(none)'}
 ${chatNotes.length ? `\nThings the user said while designing (most recent last):\n${chatNotes.map((m) => `- ${m}`).join('\n')}\n` : ''}
 ${(project.templates ?? []).length ? `Templates the user attached (Output blocks whose "template" field names one must reproduce its structure; use them to understand the procedures too):\n${(project.templates ?? []).map((t) => `----- ${t.name} -----\n${t.text.slice(0, 8000)}`).join('\n')}\n\n` : ''}${workflows.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}`).join('\n\n')}
 
-You decide the pages. The user's UI / Page blocks are requirements, not a fixed list: every UI block must be fulfilled by some page (list its id in "fromBlocks"), but you may add pages the process needs (for example a summary, a reconciliation, a missing-documents checklist or a sign-off page), merge small ones, or split big ones. Keep it lean: usually 2 to 5 pages per workflow. Each page is composed from the sections below; choose sections whose structure fits this subject (a cash reconciliation should look like a reconciliation, a contract comparison like a side-by-side comparison, data extraction like editable records), follow any design instructions in the UI blocks and app instructions, and arrange them with widths. Exactly one page per workflow contains the "upload" section, and it should be the first page.
+${analysis ? `Your own analysis of this flowchart from the previous step (build on it; it is authoritative about what each block must do):\n${JSON.stringify({ workflows: analysis.workflows.filter((a) => workflows.some((w) => w.id === a.id)) }, null, 1).slice(0, 40000)}\n\nQuestions were already resolved before this step (see "Decisions made before building" in the instructions, if any), so return "questions": [] and follow your analysis's assumptions.\n\n` : ''}You decide the pages. The user's UI / Page blocks are requirements, not a fixed list: every UI block must be fulfilled by some page (list its id in "fromBlocks"), but you may add pages the process needs (for example a summary, a reconciliation, a missing-documents checklist or a sign-off page), merge small ones, or split big ones. Keep it lean: usually 2 to 5 pages per workflow. Each page is composed from the sections below; choose sections whose structure fits this subject (a cash reconciliation should look like a reconciliation, a contract comparison like a side-by-side comparison, data extraction like editable records), follow any design instructions in the UI blocks and app instructions, and arrange them with widths. Exactly one page per workflow contains the "upload" section, and it should be the first page.
 
 ${SECTION_CATALOG}
 
@@ -211,11 +211,11 @@ function applyPlan(w: SpecWorkflow, d: WorkflowDesign): SpecWorkflow {
  * Asks Claude to design the given workflows (all of them, or only `onlyIds` on an
  * incremental update) and returns the spec with designs attached.
  */
-export async function designApp(ai: AIProvider, project: Project, spec: AppSpec, chatNotes: string[], onlyIds?: Set<string>): Promise<AppSpec> {
-  if (!ai.json) return spec
+type DesignResponse = { workflows?: Record<string, unknown>[]; theme?: { accent?: unknown; nav?: unknown }; fixes?: unknown }
+
+/** Turns Claude's design JSON into the spec: validated designs, page plans and theme. */
+function applyDesignResponse(spec: AppSpec, res: DesignResponse, onlyIds?: Set<string>): AppSpec {
   const targets = spec.workflows.filter((w) => !onlyIds || onlyIds.has(w.id))
-  if (!targets.length) return spec
-  const res = await ai.json<{ workflows?: Record<string, unknown>[]; theme?: { accent?: unknown; nav?: unknown } }>(designPrompt(project, targets, chatNotes))
   const list = Array.isArray(res?.workflows) ? res.workflows : []
   let designed = 0
   const workflows = spec.workflows.map((w) => {
@@ -230,6 +230,121 @@ export async function designApp(ai: AIProvider, project: Project, spec: AppSpec,
   const accent = typeof res?.theme?.accent === 'string' && /^#[0-9a-f]{6}$/i.test(res.theme.accent) ? res.theme.accent : undefined
   const theme: AppTheme = { accent: accent ?? spec.theme?.accent, nav: res?.theme?.nav === 'top' ? 'top' : res?.theme?.nav === 'sidebar' ? 'sidebar' : spec.theme?.nav }
   return { ...spec, workflows, aiBuilt: true, theme, counts: { ...spec.counts, pages: workflows.reduce((n, w) => n + w.pages.length, 0) }, ...(theme.accent ? { accent: theme.accent, accentSoft: `${theme.accent}14` } : {}) }
+}
+
+/**
+ * Asks Claude to design the given workflows (all of them, or only `onlyIds` on an
+ * incremental update) and returns the spec with designs attached.
+ */
+export async function designApp(ai: AIProvider, project: Project, spec: AppSpec, chatNotes: string[], onlyIds?: Set<string>, analysis?: FlowAnalysis): Promise<AppSpec> {
+  if (!ai.json) return spec
+  const targets = spec.workflows.filter((w) => !onlyIds || onlyIds.has(w.id))
+  if (!targets.length) return spec
+  const res = await ai.json<DesignResponse>(designPrompt(project, targets, chatNotes, analysis), { depth: 'deep' })
+  return applyDesignResponse(spec, res, onlyIds)
+}
+
+/* ---------------------------- 1. understand ---------------------------- */
+
+export interface FlowAnalysis {
+  workflows: {
+    id: string
+    goal: string
+    inputs: string[]
+    steps: { block: string; does: string; needs: string; produces: string }[]
+    decisions: { block: string; condition: string; paths: string[] }[]
+    outputs: { block: string; contents: string }[]
+    gaps: string[]
+    assumptions: string[]
+  }[]
+  questions: DesignQuestion[]
+}
+
+/** Pass 1: Claude studies the flowchart before designing anything, and raises questions. */
+export async function analyzeFlow(ai: AIProvider, project: Project, spec: AppSpec, chatNotes: string[], onlyIds?: Set<string>): Promise<FlowAnalysis> {
+  if (!ai.json) throw new Error('No AI connected')
+  const targets = spec.workflows.filter((w) => !onlyIds || onlyIds.has(w.id))
+  const prompt = `You are a senior developer about to build a working business application from a flowchart a business user drew. Before designing anything, study the flowchart carefully and write down your understanding of what the application must do. Think it through step by step: what each block requires, what data flows between blocks, how decisions are evaluated, what each output must contain, and where the flowchart is incomplete or contradictory.
+
+Application: ${project.appName}
+Overall instructions from the user: ${project.appInstructions || '(none)'}
+${chatNotes.length ? `\nThings the user said while designing (most recent last):\n${chatNotes.map((m) => `- ${m}`).join('\n')}\n` : ''}${(project.templates ?? []).length ? `\nTemplates the user attached:\n${(project.templates ?? []).map((t) => `----- ${t.name} -----\n${t.text.slice(0, 8000)}`).join('\n')}\n` : ''}
+${targets.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}`).join('\n\n')}
+
+For each workflow report:
+- "goal": one sentence: what the workflow achieves for the user.
+- "inputs": the documents/data it needs and what must be extracted from each.
+- "steps": for every Process block, what it must do in concrete terms (calculations, comparisons, matching rules, thresholds), what data it needs and what it produces.
+- "decisions": for every Decision block, how the condition is evaluated from the results and where each path leads.
+- "outputs": for every Output block, what it must contain (and, if it names a template, how the template is filled).
+- "gaps": anything missing, ambiguous or contradictory in the flowchart (empty if none).
+- "assumptions": the sensible choices you will make for minor gaps (so the user can see them).
+
+"questions": only for gaps that would materially change how the app works and that the instructions don't settle (0 to 4; usually 0 to 2). Each offers 2 to 4 short concrete answers and marks the one you recommend. Never ask about anything answered under "Decisions made before building" in the instructions; follow those answers.
+
+Reply with only one JSON object:
+{"workflows": [{"id": string, "goal": string, "inputs": string[], "steps": [{"block": string, "does": string, "needs": string, "produces": string}], "decisions": [{"block": string, "condition": string, "paths": string[]}], "outputs": [{"block": string, "contents": string}], "gaps": string[], "assumptions": string[]}], "questions": [{"question": string, "options": string[], "recommended": number}]}`
+  const res = await ai.json<Record<string, unknown>>(prompt, { depth: 'deep' })
+  const arr = <T,>(v: unknown, f: (x: Record<string, unknown>) => T): T[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object').map(f) : [])
+  const workflows = arr(res?.workflows, (w) => ({
+    id: str(w.id),
+    goal: str(w.goal),
+    inputs: strList(w.inputs, 12),
+    steps: arr(w.steps, (x) => ({ block: str(x.block), does: str(x.does), needs: str(x.needs), produces: str(x.produces) })),
+    decisions: arr(w.decisions, (x) => ({ block: str(x.block), condition: str(x.condition), paths: strList(x.paths, 6) })),
+    outputs: arr(w.outputs, (x) => ({ block: str(x.block), contents: str(x.contents) })),
+    gaps: strList(w.gaps, 10),
+    assumptions: strList(w.assumptions, 10),
+  }))
+  // single-workflow answers may come back without the id
+  if (targets.length === 1 && workflows.length === 1) workflows[0].id = targets[0].id
+  if (!workflows.length) throw new Error('Claude’s analysis came back empty')
+  return { workflows, questions: cleanDesign({ items: [{ title: 'x' }], questions: res?.questions } as Record<string, unknown>, targets[0])?.questions ?? [] }
+}
+
+/* ----------------------------- 3. review ----------------------------- */
+
+/** Pass 3: Claude checks its own design against the flowchart and its analysis, and returns a corrected design. */
+export async function reviewDesign(ai: AIProvider, project: Project, spec: AppSpec, analysis: FlowAnalysis | undefined, onlyIds?: Set<string>): Promise<{ spec: AppSpec; fixes: string[] }> {
+  if (!ai.json) return { spec, fixes: [] }
+  const targets = spec.workflows.filter((w) => (!onlyIds || onlyIds.has(w.id)) && w.design)
+  if (!targets.length) return { spec, fixes: [] }
+  const current = {
+    theme: spec.theme,
+    workflows: targets.map((w) => ({
+      id: w.id,
+      ...w.design,
+      pages: w.design!.pages.map((p) => ({ ...p, id: p.id.replace(`${w.id}:`, '') })),
+    })),
+  }
+  const prompt = `You designed the application below from a flowchart. Now review your design critically, as a demanding reviewer would, and fix every problem you find.
+
+Application: ${project.appName}
+Overall instructions from the user: ${project.appInstructions || '(none)'}
+
+${targets.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}`).join('\n\n')}
+${analysis ? `\nYour analysis of the flowchart:\n${JSON.stringify({ workflows: analysis.workflows.filter((a) => targets.some((w) => w.id === a.id)) }, null, 1).slice(0, 30000)}\n` : ''}
+Your design:
+${JSON.stringify(current, null, 1).slice(0, 80000)}
+
+${SECTION_CATALOG}
+
+Check at least:
+- Every UI / Page block is fulfilled by a page ("fromBlocks"); exactly one page has the "upload" section; the page plan is lean and in a sensible order.
+- Every Process step's results are visible somewhere suitable; every Decision's outcome is shown; every Output is reachable (an "outputs" section) and matches its instructions (and its template, if it names one).
+- The page structure fits the subject (reconciliations look like reconciliations, comparisons side by side, extracted data as editable records), and follows the user's design instructions.
+- Every column key used by a section exists in "columns"; every figure used has a value in "sampleFigures"; categories used by sections exist in "categories".
+- Sample results are realistic, internally consistent, and their totals agree with the figures (e.g. a reconciliation's difference really is zero when it should be).
+- Results are exactly what the Process steps describe, in the user's terminology.
+
+Reply with only one JSON object: the complete corrected design in exactly the same format as above (all workflows, all fields, including unchanged ones), plus "fixes": string[] listing each change you made in plain language (empty if the design was already right).`
+  const res = await ai.json<DesignResponse>(prompt, { depth: 'deep' })
+  const fixes = strList(res?.fixes, 12)
+  try {
+    return { spec: applyDesignResponse(spec, res, new Set(targets.map((w) => w.id))), fixes }
+  } catch {
+    return { spec, fixes: [] }
+  }
 }
 
 /** Runs a workflow on the user's actual files with Claude, including its decisions. */

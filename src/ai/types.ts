@@ -67,11 +67,16 @@ export interface AIResponse {
   questions?: ChatQuestion[]
 }
 
+/** How hard Claude should think: 'deep' uses the most capable model at high effort (build passes). */
+export interface JsonOptions {
+  depth?: 'standard' | 'deep'
+}
+
 export interface AIProvider {
   readonly name: string
   readonly live: boolean
   chat(req: AIRequest): Promise<AIResponse>
   improveBlock(req: { project: Project; blockId: string }): Promise<AIResponse>
   /** Free-form JSON task (app design, analysing uploaded files). Absent when no live model is connected. */
-  json?<T>(prompt: string): Promise<T>
+  json?<T>(prompt: string, opts?: JsonOptions): Promise<T>
 }

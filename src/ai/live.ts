@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import type { Project } from '../types'
 import { isBlock, isHeading } from '../types'
 import { getWorkflows } from '../lib/graph'
-import type { AIAction, AIProvider, AIRequest, AIResponse, ChatMessage, ChatQuestion, NewBlockSpec } from './types'
+import type { AIAction, AIProvider, AIRequest, AIResponse, ChatMessage, ChatQuestion, JsonOptions, NewBlockSpec } from './types'
 import type { BlockType } from '../types'
 
 /**
@@ -238,13 +238,13 @@ export class ClaudeAIProvider implements AIProvider {
     }
   }
 
-  async json<T>(prompt: string): Promise<T> {
+  async json<T>(prompt: string, opts?: JsonOptions): Promise<T> {
     const response = await this.client.beta.messages.create({
       model: MODEL,
       max_tokens: 16000,
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
-      output_config: { effort: 'medium' },
+      output_config: { effort: opts?.depth === 'deep' ? 'xhigh' : 'high' },
       messages: [{ role: 'user', content: `${prompt}\n\nReply with only the JSON value, no other text.` }],
     })
     if (response.stop_reason === 'refusal') throw new Error('Claude declined this request.')

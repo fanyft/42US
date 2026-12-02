@@ -1,7 +1,7 @@
 import type { Project } from '../types'
 import { MockAIProvider } from './mock'
 import { SYSTEM, cleanQuestions, historyText, requestText, serialize, toAction, type RawAction } from './live'
-import type { AIAction, AIProvider, AIRequest, AIResponse } from './types'
+import type { AIAction, AIProvider, AIRequest, AIResponse, JsonOptions } from './types'
 
 /**
  * Live provider for the hosted (claude.ai artifact) build. It asks Claude through
@@ -96,10 +96,11 @@ export class HostedClaudeProvider implements AIProvider {
     }
   }
 
-  async json<T>(prompt: string): Promise<T> {
+  async json<T>(prompt: string, opts?: JsonOptions): Promise<T> {
     if (this.off) throw new Error('Claude isn’t available in this view.')
     try {
-      return await this.sample.json<T>(prompt, { modelTier: 'default', cache: false })
+      // 'deep': the most capable model, thinking at high effort (the platform may substitute a nearby tier on some plans)
+      return await this.sample.json<T>(prompt, opts?.depth === 'deep' ? { modelTier: 'complex', effort: 'high', cache: false } : { modelTier: 'default', effort: 'high', cache: false })
     } catch (e) {
       const code = (e as SampleError)?.code ?? 'upstream_error'
       if (FATAL.has(code)) {
