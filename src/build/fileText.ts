@@ -1,4 +1,5 @@
 import * as pdfjs from 'pdfjs-dist'
+import { readDocx, readXlsx } from './office'
 import * as pdfWorker from 'pdfjs-dist/build/pdf.worker.mjs'
 
 // Run pdf.js on the main thread: the hosted page cannot load worker scripts from URLs.
@@ -34,7 +35,9 @@ export async function extractText(file: File): Promise<{ text: string; note?: st
       if (!out.replace(/--- page \d+ ---/g, '').trim()) return { text: '', note: 'no selectable text (scanned PDF?)' }
       return { text: out.slice(0, MAX_CHARS) }
     }
-    if (/\.(xlsx|xls|docx|doc)$/.test(name)) return { text: '', note: 'Excel/Word files can’t be read here yet. Export as CSV or PDF' }
+    if (name.endsWith('.xlsx') || name.endsWith('.xlsm')) return { text: readXlsx(new Uint8Array(await file.arrayBuffer())).slice(0, MAX_CHARS) }
+    if (name.endsWith('.docx')) return { text: readDocx(new Uint8Array(await file.arrayBuffer())).slice(0, MAX_CHARS) }
+    if (/\.(xls|doc)$/.test(name)) return { text: '', note: 'old .xls/.doc format: save it as .xlsx/.docx (or PDF) and upload again' }
     return { text: '', note: 'unsupported file type' }
   } catch (e) {
     return { text: '', note: `could not be read (${(e as Error).message})` }

@@ -27,6 +27,12 @@ export interface Proposal {
   actions: AIAction[]
 }
 
+export interface ChatQuestion {
+  question: string
+  options: string[]
+  recommended?: number
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -36,6 +42,12 @@ export interface ChatMessage {
   status?: 'pending' | 'applied' | 'cancelled'
   suggestions?: string[]
   error?: boolean
+  /** Clarifying questions the assistant asked instead of proposing a change */
+  questions?: ChatQuestion[]
+  /** Set once the user answered this message's questions */
+  answered?: boolean
+  /** Files the user attached to this message */
+  attachments?: { name: string; chars: number; note?: string }[]
 }
 
 export interface AIRequest {
@@ -44,12 +56,15 @@ export interface AIRequest {
   project: Project
   selectedId?: string
   history: ChatMessage[]
+  /** Files attached to this message (text extracted) */
+  attachments?: { name: string; text: string }[]
 }
 
 export interface AIResponse {
   text: string
   proposal?: Proposal
   suggestions?: string[]
+  questions?: ChatQuestion[]
 }
 
 export interface AIProvider {

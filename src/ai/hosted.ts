@@ -1,6 +1,6 @@
 import type { Project } from '../types'
 import { MockAIProvider } from './mock'
-import { SYSTEM, serialize, toAction, type RawAction } from './live'
+import { SYSTEM, cleanQuestions, historyText, requestText, serialize, toAction, type RawAction } from './live'
 import type { AIAction, AIProvider, AIRequest, AIResponse } from './types'
 
 /**
@@ -15,11 +15,11 @@ type SampleFn = {
 type SampleError = { code?: string; text?: string }
 
 const FORMAT = `Reply with ONLY one JSON object, no other text:
-{"reply": string, "summary": string, "actions": Action[], "suggestions": string[]}
+{"reply": string, "summary": string, "actions": Action[], "suggestions": string[], "questions": [{"question": string, "options": string[], "recommended": number}]}
 Each Action is an object with "kind" (one of addBlock, updateBlock, deleteBlock, duplicateBlock, connect, disconnect, addHeading, rearrange, updateAppInstructions, renameApp) plus only the fields that kind uses:
 ref, id, source, target, label, near, block_type (document|process|output|connector|ui|decision), name, instructions, considerations, fields (array of {"key","value"}), text, mode (append|replace), ids (string[]), for_refs (string[]).
 Example: {"reply":"I'll add a review page after the analysis.","summary":"Add review page","actions":[{"kind":"addBlock","ref":"new1","block_type":"ui","name":"Exception Review","instructions":"Show each exception and let the user approve or dismiss it.","fields":[{"key":"actions","value":"Approve, dismiss"}]},{"kind":"connect","source":"n_abc","target":"new1"}],"suggestions":["What am I missing?"]}
-Use "actions": [] when nothing on the flowchart should change.`
+Use "actions": [] when nothing on the flowchart should change. Use "questions": [] unless you need to ask (see the rules above); when you ask, return no actions.`
 
 const RULES = `${SYSTEM}\n\n${FORMAT}`
 
@@ -28,6 +28,7 @@ interface Parsed {
   summary?: string
   actions?: Partial<RawAction>[]
   suggestions?: string[]
+  questions?: unknown
 }
 
 const FATAL = new Set(['not_granted', 'sampling_disabled', 'not_declared', 'capability_disabled', 'capability_removed'])
@@ -50,6 +51,7 @@ function toResponse(p: Parsed): AIResponse {
     text: typeof p.reply === 'string' && p.reply.trim() ? p.reply : 'Done.',
     proposal: actions.length ? { summary: p.summary || 'Proposed change', actions } : undefined,
     suggestions: Array.isArray(p.suggestions) ? p.suggestions.filter((s) => typeof s === 'string').slice(0, 3) : undefined,
+    questions: cleanQuestions(p.questions),
   }
 }
 
@@ -113,10 +115,10 @@ export class HostedClaudeProvider implements AIProvider {
   async chat(req: AIRequest): Promise<AIResponse> {
     const turns: Turn[] = [{ role: 'user', content: RULES }]
     for (const m of req.history.slice(-10)) {
-      const content = m.proposal ? `${m.text}\n[Proposed: ${m.proposal.summary} — ${m.status ?? 'pending'}]` : m.text
+      const content = historyText(m)
       if (content.trim()) turns.push({ role: m.role, content })
     }
-    turns.push({ role: 'user', content: `Current flowchart:\n${serialize(req.project, req)}\n\nRequest: ${req.message}` })
+    turns.push({ role: 'user', content: requestText(req) })
     return this.ask(turns, false, () => this.fallback.chat(req))
   }
 

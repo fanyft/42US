@@ -938,11 +938,82 @@ export function suggestionsFor(scope: AIRequest['scope'], selected?: BlockNode):
   return ['What am I missing?', 'Add a separate workflow for trial balance analytics', 'Make the application look more professional', 'Connect the review page to the final PDF output', 'Turn my description into a complete flowchart']
 }
 
+/* ------------------------- uploaded templates ------------------------- */
+
+/** Rough reading of a template (sheets/headings/numbered procedures) into a workflow. */
+function templateToFlow(name: string, text: string): Template {
+  const base = name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\btemplate\b/i, '').trim()
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  const format = /xlsx|xlsm|xls|csv/.test(ext) ? 'Excel' : /docx|doc/.test(ext) ? 'Word' : 'PDF'
+  const blocks: NewBlockSpec[] = [
+    { type: 'document', name: 'Upload Source Documents', instructions: 'Allow the user to upload the documents this template needs.', fields: {} },
+  ]
+  const sheets = [...text.matchAll(/=== Sheet: (.+?) ===/g)].map((m) => m[1])
+  if (sheets.length) {
+    for (const sh of sheets.filter((x) => !/lead|conclusion|summary|cover|sign/i.test(x))) {
+      const chunk = text.split(`=== Sheet: ${sh} ===`)[1]?.split('=== Sheet:')[0] ?? ''
+      const labels = [...chunk.matchAll(/"([^"]{4,80})"/g)].map((m) => m[1]).slice(0, 6)
+      blocks.push({ type: 'process', name: `Prepare ${sh}`, instructions: sentence(`Complete the "${sh}" tab of the template${labels.length ? `: ${labels.join('; ')}` : ''}`), fields: {} })
+    }
+  } else {
+    const procs = text.split('\n').filter((l) => /^(-|\d+[.)])\s+/.test(l.trim())).map((l) => l.replace(/^(-|\d+[.)])\s+/, '').trim())
+    if (procs.length) blocks.push({ type: 'process', name: 'Perform Procedures', instructions: procs.join(' '), fields: {} })
+    const branch = procs.find((l) => /^if\b/i.test(l))
+    if (branch) blocks.push({ type: 'decision', name: 'Exceptions Found?', instructions: sentence(branch), fields: {} })
+  }
+  if (blocks.length === 1) blocks.push({ type: 'process', name: 'Perform Procedures', instructions: `Carry out the procedures described in ${name}.`, fields: {} })
+  blocks.push({ type: 'ui', name: 'Review Results', instructions: 'Show the results so the reviewer can approve, dismiss or comment on each one.', fields: {} })
+  blocks.push({ type: 'output', name: title(base) || 'Completed Template', instructions: `Produce the completed ${name}, following its structure.`, fields: { format, template: name } })
+  return { heading: title(base) || 'Template workflow', blocks }
+}
+
 export class MockAIProvider implements AIProvider {
   readonly name = 'Demo AI'
   readonly live = false
+  private pending?: { name: string; flow: Template }
+
   async chat(req: AIRequest): Promise<AIResponse> {
     await new Promise((r) => setTimeout(r, 550 + Math.random() * 500))
+    const att = req.attachments?.find((a) => a.text.trim())
+    if (att) {
+      const flow = templateToFlow(att.name, att.text)
+      const blocks = req.project.nodes.filter(isBlock)
+      if (blocks.length) {
+        this.pending = { name: att.name, flow }
+        const wfs = getWorkflows(req.project).slice(0, 2)
+        return {
+          text: `I read **${att.name}** and found ${flow.blocks.length} steps. The demo assistant reads templates only roughly; connect Claude for a careful reading.`,
+          questions: [
+            {
+              question: `Where should the steps from ${att.name} go?`,
+              options: ['Add as a new workflow', ...wfs.map((w) => `Merge into “${w.name}”`), 'Replace the canvas'],
+              recommended: 0,
+            },
+          ],
+        }
+      }
+      return workflowFromTemplate(flow, `I read **${att.name}** and turned it into a workflow. The output follows the template:`)
+    }
+    if (this.pending && /^my answers:/i.test(req.message.trim())) {
+      const { name, flow } = this.pending
+      this.pending = undefined
+      const low = req.message.toLowerCase()
+      const res = workflowFromTemplate(flow, `Here are the steps from **${name}**:`)
+      if (low.includes('replace the canvas') && res.proposal) {
+        const dels = req.project.nodes.filter(isBlock).map((b) => ({ kind: 'deleteBlock' as const, id: b.id }))
+        res.proposal = { summary: `Replace canvas with ${flow.heading}`, actions: [...dels, ...res.proposal.actions] }
+        res.text = `I’ll replace the canvas with the steps from **${name}** (you can undo this).`
+      } else if (low.includes('merge into') && res.proposal) {
+        const wf = getWorkflows(req.project).find((w) => low.includes(w.name.toLowerCase()))
+        const lastProc = wf && [...wf.ordered].reverse().find((b) => b.data.type === 'process')
+        const firstNew = res.proposal.actions.find((a) => a.kind === 'addBlock' && a.block.type === 'process')
+        const actions = res.proposal.actions.filter((a) => a.kind !== 'addHeading')
+        if (lastProc && firstNew && firstNew.kind === 'addBlock') actions.push({ kind: 'connect', source: lastProc.id, target: firstNew.ref })
+        res.proposal = { summary: `Merge ${flow.heading} into ${wf?.name ?? 'workflow'}`, actions }
+        res.text = `I’ll merge the steps from **${name}** into “${wf?.name}”.`
+      }
+      return res
+    }
     return respond(req)
   }
   async improveBlock(req: { project: Project; blockId: string }): Promise<AIResponse> {

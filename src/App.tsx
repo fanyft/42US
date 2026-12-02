@@ -16,6 +16,7 @@ import { suggestionsFor } from './ai/mock'
 import type { ChatMessage, Proposal, Scope } from './ai/types'
 import { compileApp, fingerprint, updateApp, type AppSpec } from './build/spec'
 import { designApp } from './build/design'
+import { extractText } from './build/fileText'
 import TopBar from './components/TopBar'
 import BlockLibrary from './components/BlockLibrary'
 import Canvas from './components/Canvas'
@@ -245,24 +246,60 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     [project, store, rf, isMobile],
   )
 
-  const send = async (text: string) => {
+  const send = async (rawText: string, files: File[] = []) => {
     if (preview) setPreview(null)
     const scopeLabel = scopeTitle()
-    const user: ChatMessage = { id: uid('m'), role: 'user', text, scopeLabel }
+    setBusy(true)
+    // Read attached templates (Excel, Word, PDF, text) and keep them with the project
+    const attachments = await Promise.all(files.map(async (f) => ({ name: f.name, ...(await extractText(f)) })))
+    const text =
+      rawText ||
+      (attachments.length ? `Read the attached template${attachments.length > 1 ? 's' : ''} (${attachments.map((a) => a.name).join(', ')}) and define the flowchart steps from ${attachments.length > 1 ? 'them' : 'it'}.` : '')
+    let projectForAI = stripMarks(project)
+    const readable = attachments.filter((a) => a.text.trim())
+    if (readable.length) {
+      const names = new Set(readable.map((a) => a.name))
+      const templates = [...(project.templates ?? []).filter((t) => !names.has(t.name)), ...readable.map((a) => ({ id: uid('t'), name: a.name, text: a.text, addedAt: Date.now() }))]
+      store.update((p) => ({ ...p, templates }))
+      projectForAI = { ...projectForAI, templates }
+    }
+    const user: ChatMessage = { id: uid('m'), role: 'user', text, scopeLabel, attachments: attachments.length ? attachments.map((a) => ({ name: a.name, chars: a.text.length, note: a.note })) : undefined }
     const history = messages
     setMessages((m) => [...m, user])
-    setBusy(true)
     try {
-      const res = await provider.chat({ message: text, scope: effectiveScope, project: stripMarks(project), selectedId: selectedBlock?.id ?? selectedNode?.id, history })
+      const res = await provider.chat({
+        message: text,
+        scope: effectiveScope,
+        project: projectForAI,
+        selectedId: selectedBlock?.id ?? selectedNode?.id,
+        history,
+        attachments: readable.map((a) => ({ name: a.name, text: a.text })),
+      })
+      const asking = !!res.questions?.length && !res.proposal
       setMessages((m) => [
         ...m,
-        { id: uid('m'), role: 'assistant', text: res.text, proposal: res.proposal, status: res.proposal ? 'pending' : undefined, suggestions: res.suggestions },
+        {
+          id: uid('m'),
+          role: 'assistant',
+          text: res.text,
+          proposal: asking ? undefined : res.proposal,
+          status: !asking && res.proposal ? 'pending' : undefined,
+          suggestions: asking ? undefined : res.suggestions,
+          questions: res.questions,
+        },
       ])
     } catch (e) {
       setMessages((m) => [...m, { id: uid('m'), role: 'assistant', text: `I couldn’t reach the AI service: ${(e as Error).message}`, error: true }])
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Answers to the assistant's questions go back as a message; it then proposes the change. */
+  const answerChat = (messageId: string, answers: { question: string; answer: string }[]) => {
+    if (!answers.length) return
+    setMessages((m) => m.map((x) => (x.id === messageId ? { ...x, answered: true } : x)))
+    void send(`My answers:\n${answers.map((a) => `- ${a.question} → ${a.answer}`).join('\n')}`)
   }
 
   const setStatus = (id: string, status: ChatMessage['status']) => setMessages((m) => m.map((x) => (x.id === id ? { ...x, status } : x)))
@@ -560,7 +597,9 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
                   live={provider.name === 'Claude'}
                   suggestions={suggestionsFor(effectiveScope, effectiveScope === 'block' ? selectedBlock : undefined)}
                   previewingId={preview?.msgId}
-                  onSend={send}
+                  onSend={(t, f) => void send(t, f)}
+                  onAnswer={answerChat}
+                  templates={project.templates ?? []}
                   onApply={onApply}
                   onCancel={onCancel}
                   onPreview={onPreview}
@@ -608,7 +647,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         )}
       </div>
 
-      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} ai={provider.name === 'Claude' ? provider : undefined} app={{ appName: project.appName, appInstructions: project.appInstructions }} />}
+      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} ai={provider.name === 'Claude' ? provider : undefined} app={{ appName: project.appName, appInstructions: project.appInstructions, templates: project.templates }} />}
 
       <AppInstructionsDialog open={instrOpen} value={project.appInstructions} onClose={() => setInstrOpen(false)} onSave={(v) => store.update((p) => ({ ...p, appInstructions: v }))} />
       <SettingsDialog

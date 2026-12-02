@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import type { Project } from '../types'
 import { isBlock, isHeading } from '../types'
 import { getWorkflows } from '../lib/graph'
-import type { AIAction, AIProvider, AIRequest, AIResponse, NewBlockSpec } from './types'
+import type { AIAction, AIProvider, AIRequest, AIResponse, ChatMessage, ChatQuestion, NewBlockSpec } from './types'
 import type { BlockType } from '../types'
 
 /**
@@ -56,12 +56,21 @@ const ACTION_SCHEMA = {
 const RESPONSE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['reply', 'summary', 'actions', 'suggestions'],
+  required: ['reply', 'summary', 'actions', 'suggestions', 'questions'],
   properties: {
     reply: { type: 'string' },
     summary: { type: 'string' },
     actions: { type: 'array', items: ACTION_SCHEMA },
     suggestions: { type: 'array', items: { type: 'string' } },
+    questions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['question', 'options', 'recommended'],
+        properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } }, recommended: { type: ['integer', 'null'] } },
+      },
+    },
   },
 }
 
@@ -77,7 +86,10 @@ How to respond:
 - Use existing block ids exactly as given. For new blocks set "ref" to a short unique label (e.g. "new1") and use that ref in connect/addHeading actions.
 - When adding a block to an existing workflow, also connect it (and disconnect/reconnect around it when inserting between two blocks). New workflows should get an addHeading with for_refs listing their blocks. Layout is automatic; "near" may name an existing block id to place an unconnected block near it.
 - Action fields: addBlock(ref, block_type, name, instructions, considerations?, fields?, near?); updateBlock(id, any of name/instructions/considerations/fields — only include what changes; instructions replace the old text entirely, so include the old text if you are adding to it); deleteBlock(id); duplicateBlock(id, ref); connect(source, target, label?); disconnect(source, target); addHeading(ref, text, for_refs); rearrange(ids); updateAppInstructions(text, mode append|replace); renameApp(name). Set every unused field to null.
-- "suggestions": 0-3 short follow-up requests the user might send next.`
+- "suggestions": 0-3 short follow-up requests the user might send next.
+- Asking first: only when a request is genuinely ambiguous in a way that would change the result (for example which workflow, what a new step should check, or where something goes), return 1-3 "questions" and no actions. Each question has 2-4 short concrete "options" and "recommended" = index of the option you recommend. If the request is clear, propose the change directly with "questions": []. When the user replies with "My answers:", carry out the request using those answers; don't ask again.
+- Templates: when the user attaches a template (an Excel workpaper or a Word/PDF audit program), read it carefully and turn it into a flowchart: Document blocks for what comes in, a Process block per procedure or tab (instructions in the template's own terms), Decision blocks where it branches, UI / Page blocks for review, and an Output block that reproduces the template: set its "format" field (Excel for .xlsx, Word for .docx, PDF for .pdf) and its "template" field to the template's exact file name. If the canvas already has blocks and the user hasn't said where the template's flowchart should go, first ask (as a question) whether to add it as a new workflow (recommended), merge it into an existing workflow (name them), or replace the canvas. To replace the canvas, include deleteBlock actions for every existing block.
+- Templates already attached to the project are listed under "templates"; refer to them by file name.`
 
 export function serialize(project: Project, req?: Pick<AIRequest, 'scope' | 'selectedId'>) {
   const workflows = getWorkflows(project)
@@ -96,11 +108,41 @@ export function serialize(project: Project, req?: Pick<AIRequest, 'scope' | 'sel
       connections: project.edges.map((e) => ({ source: e.source, target: e.target, label: e.label || undefined })),
       headings: project.nodes.filter(isHeading).map((h) => ({ id: h.id, text: h.data.text })),
       workflows: workflows.map((w) => ({ name: w.name, blockIds: w.ordered.map((b) => b.id) })),
+      templates: (project.templates ?? []).map((t) => ({ fileName: t.name, content: t.text.slice(0, 12000) })),
       ...(req ? { assistantScope: req.scope, selectedBlockId: req.selectedId ?? null } : {}),
     },
     null,
     1,
   )
+}
+
+/** Validates the assistant's clarifying questions. */
+export function cleanQuestions(raw: unknown): ChatQuestion[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const qs = raw
+    .filter((q): q is Record<string, unknown> => !!q && typeof q === 'object' && typeof (q as { question?: unknown }).question === 'string')
+    .map((q) => {
+      const options = Array.isArray(q.options) ? (q.options.filter((o) => typeof o === 'string' && o.trim()) as string[]).slice(0, 4) : []
+      const r = typeof q.recommended === 'number' && q.recommended >= 0 && q.recommended < options.length ? q.recommended : undefined
+      return { question: String(q.question), options, recommended: r }
+    })
+    .slice(0, 3)
+  return qs.length ? qs : undefined
+}
+
+/** A message as the model sees it in the conversation history. */
+export function historyText(m: ChatMessage): string {
+  let t = m.text
+  if (m.attachments?.length) t += `\n[Attached: ${m.attachments.map((a) => a.name).join(', ')}]`
+  if (m.questions?.length) t += `\n[Asked: ${m.questions.map((q) => `${q.question} (options: ${q.options.join(' / ')})`).join(' ')}]`
+  if (m.proposal) t += `\n[Proposed: ${m.proposal.summary} — ${m.status ?? 'pending'}]`
+  return t
+}
+
+/** The request turn: current flowchart, any files attached to this message, and the request. */
+export function requestText(req: AIRequest): string {
+  const files = (req.attachments ?? []).map((a) => `===== ATTACHED FILE: ${a.name} =====\n${a.text.slice(0, 60000) || '(no readable text)'}`).join('\n\n')
+  return `Current flowchart:\n${serialize(req.project, req)}${files ? `\n\nFiles attached to this message:\n${files}` : ''}\n\nRequest: ${req.message}`
 }
 
 export interface RawAction {
@@ -181,7 +223,7 @@ export class ClaudeAIProvider implements AIProvider {
     })
     if (response.stop_reason === 'refusal') return { text: 'I can’t help with that request.' }
     const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
-    let parsed: { reply: string; summary: string; actions: RawAction[]; suggestions: string[] }
+    let parsed: { reply: string; summary: string; actions: RawAction[]; suggestions: string[]; questions?: { question: string; options: string[]; recommended: number | null }[] }
     try {
       parsed = JSON.parse(text)
     } catch {
@@ -192,6 +234,7 @@ export class ClaudeAIProvider implements AIProvider {
       text: parsed.reply,
       proposal: actions.length ? { summary: parsed.summary || 'Proposed change', actions } : undefined,
       suggestions: parsed.suggestions?.slice(0, 3),
+      questions: cleanQuestions(parsed.questions),
     }
   }
 
@@ -215,13 +258,13 @@ export class ClaudeAIProvider implements AIProvider {
   async chat(req: AIRequest): Promise<AIResponse> {
     const history: Anthropic.Beta.Messages.BetaMessageParam[] = []
     for (const m of req.history.slice(-10)) {
-      const content = m.proposal ? `${m.text}\n[Proposed: ${m.proposal.summary} — ${m.status ?? 'pending'}]` : m.text
+      const content = historyText(m)
       const last = history[history.length - 1]
       if (last && last.role === m.role) last.content = `${last.content as string}\n\n${content}`
       else history.push({ role: m.role, content })
     }
     if (history[0]?.role === 'assistant') history.shift()
-    const userTurn = `Current flowchart:\n${serialize(req.project, req)}\n\nRequest: ${req.message}`
+    const userTurn = requestText(req)
     if (history[history.length - 1]?.role === 'user') history.push({ role: 'assistant', content: 'Understood.' })
     history.push({ role: 'user', content: userTurn })
     return this.call(history)

@@ -1,3 +1,4 @@
+import type { ProjectTemplate } from '../types'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AppWindow,
@@ -128,7 +129,7 @@ interface Saved {
   seenVersion?: number
 }
 
-export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppSpec; storageKey?: string; ai?: AIProvider; app?: { appName: string; appInstructions: string } }) {
+export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppSpec; storageKey?: string; ai?: AIProvider; app?: { appName: string; appInstructions: string; templates?: ProjectTemplate[] } }) {
   // Uploaded File objects (kept in memory only; names are persisted with the state)
   const fileObjs = useRef(new Map<string, Map<string, File>>())
   const [boot] = useState(() => {

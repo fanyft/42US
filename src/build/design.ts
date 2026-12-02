@@ -1,5 +1,5 @@
 import type { AIProvider } from '../ai/types'
-import type { Project } from '../types'
+import type { Project, ProjectTemplate } from '../types'
 import type { AppSpec, SpecBlock, SpecPage, SpecWorkflow } from './spec'
 import { SECTION_CATALOG, cleanSection, figureKeys, type Section } from './sections'
 import type { Item } from './sampleData'
@@ -91,7 +91,7 @@ export function designPrompt(project: Project, workflows: SpecWorkflow[], chatNo
 Application: ${project.appName}
 Overall instructions from the user: ${project.appInstructions || '(none)'}
 ${chatNotes.length ? `\nThings the user said while designing (most recent last):\n${chatNotes.map((m) => `- ${m}`).join('\n')}\n` : ''}
-${workflows.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}`).join('\n\n')}
+${(project.templates ?? []).length ? `Templates the user attached (Output blocks whose "template" field names one must reproduce its structure; use them to understand the procedures too):\n${(project.templates ?? []).map((t) => `----- ${t.name} -----\n${t.text.slice(0, 8000)}`).join('\n')}\n\n` : ''}${workflows.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}`).join('\n\n')}
 
 You decide the pages. The user's UI / Page blocks are requirements, not a fixed list: every UI block must be fulfilled by some page (list its id in "fromBlocks"), but you may add pages the process needs (for example a summary, a reconciliation, a missing-documents checklist or a sign-off page), merge small ones, or split big ones. Keep it lean: usually 2 to 5 pages per workflow. Each page is composed from the sections below; choose sections whose structure fits this subject (a cash reconciliation should look like a reconciliation, a contract comparison like a side-by-side comparison, data extraction like editable records), follow any design instructions in the UI blocks and app instructions, and arrange them with widths. Exactly one page per workflow contains the "upload" section, and it should be the first page.
 
@@ -308,13 +308,15 @@ export interface OutputDoc {
 /** Has Claude write an output (report, workpaper, export) following the Output block's own instructions. */
 export async function generateOutputDoc(
   ai: AIProvider,
-  app: { appName: string; appInstructions: string },
+  app: { appName: string; appInstructions: string; templates?: ProjectTemplate[] },
   wf: SpecWorkflow,
   output: SpecBlock,
   items: Item[],
   summary: string | undefined,
 ): Promise<OutputDoc> {
   if (!ai.json) throw new Error('No AI connected')
+  const tname = (output.fields.template ?? '').trim().toLowerCase()
+  const template = tname ? app.templates?.find((t) => t.name.toLowerCase() === tname) ?? app.templates?.find((t) => t.name.toLowerCase().includes(tname) || tname.includes(t.name.toLowerCase().replace(/\.[^.]+$/, ''))) : undefined
   const approved = items.filter((i) => i.status === 'approved')
   const pool = approved.length ? approved : items.filter((i) => i.status !== 'dismissed')
   const prompt = `Write the output document "${output.name}" for this business application.
@@ -330,7 +332,11 @@ Its instructions: ${output.instructions || '(none)'}${output.considerations ? `\
 Results of the run${summary ? ` (${summary})` : ''}, with the reviewer's decisions (${approved.length ? 'only approved results are listed' : 'nothing was approved yet; dismissed results are excluded'}):
 ${JSON.stringify(pool.map((i) => ({ title: i.title, detail: i.detail, category: i.category, severity: i.severity, location: i.location, status: i.status, note: i.note, ...i.cols })), null, 1).slice(0, 60000)}
 
-Follow the output's instructions for structure and content. For Excel or CSV formats, put the main content in tables (each table becomes a sheet section). Use only the data above.
+${template ? `This output must reproduce the user's template "${template.name}" exactly. Its content:
+${template.text.slice(0, 30000)}
+
+Reproduce its structure: ${/\.xls/i.test(template.name) ? 'one section per worksheet tab, in the same order, with "heading" set to the exact tab name; inside each, the same row labels and column headings (as a table), filled in with values from the results; keep its legends, procedure lists and sign-off lines.' : 'the same headings in the same order, the same tables with the same column headings, filled in from the results; keep its procedure lists and sign-off lines.'} Leave a cell blank rather than inventing data.
+` : ''}Follow the output's instructions for structure and content. For Excel or CSV formats, put the main content in tables (each section becomes a worksheet). Use only the data above.
 Reply with only one JSON object: {"title": string, "sections": [{"heading": string, "paragraphs": string[], "table"?: {"columns": string[], "rows": string[][]}}]}`
   const res = await ai.json<{ title?: unknown; sections?: unknown }>(prompt)
   const sections = (Array.isArray(res?.sections) ? res.sections : [])

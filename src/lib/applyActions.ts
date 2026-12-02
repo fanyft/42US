@@ -252,7 +252,7 @@ export function applyActions(project: Project, actions: AIAction[], mark = false
   }
 
   return {
-    project: { appName, appInstructions, nodes, edges },
+    project: { ...project, appName, appInstructions, nodes, edges },
     newIds,
     touchedIds: [...touched],
     deletedIds: deleted,

@@ -1,4 +1,5 @@
 import type { OutputDoc } from './design'
+import { writeXlsx, type SheetData } from './office'
 import type { Item } from './sampleData'
 
 /** Generates small, real files for the preview's output actions. */
@@ -144,7 +145,13 @@ ${items.map((it, i) => `<tr><td>${i + 1}</td><td>${e(it.title)}</td><td>${e(it.c
 
 export function buildOutput(format: string, r: ReportInput): { blob: Blob; ext: string } {
   switch ((format || 'PDF').toLowerCase()) {
-    case 'excel':
+    case 'excel': {
+      const items = included(r.items)
+      const cols = [...r.columns.map((c) => c.label), 'Status', 'Detail', 'Reviewer note']
+      const rows = items.map((it) => ({ cells: [...r.columns.map((c) => String((it.cols && c.key in it.cols ? it.cols[c.key] : (it as unknown as Record<string, unknown>)[c.key]) ?? '')), it.status, it.detail, it.note ?? ''] }))
+      const bytes = writeXlsx([{ name: r.outputName, rows: [{ cells: [r.outputName], bold: true }, { cells: [`${r.appName} · ${r.workflowName}`] }, { cells: [] }, { cells: cols, bold: true }, ...rows] }])
+      return { blob: new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), ext: 'xlsx' }
+    }
     case 'csv':
       return { blob: buildCsv(r), ext: 'csv' }
     case 'word':
@@ -190,7 +197,20 @@ export async function download(blob: Blob, filename: string): Promise<'saved' | 
 
 export function buildFromDoc(format: string, doc: OutputDoc, appName: string): { blob: Blob; ext: string } {
   const f = (format || 'PDF').toLowerCase()
-  if (f === 'excel' || f === 'csv') {
+  if (f === 'excel') {
+    // one worksheet per section (a template's tabs map to sections)
+    const sheets: SheetData[] = doc.sections.map((sec, i) => ({
+      name: sec.heading || `Sheet ${i + 1}`,
+      rows: [
+        ...(i === 0 ? [{ cells: [doc.title], bold: true }, { cells: [`${appName} · generated ${new Date().toLocaleString()}`] }, { cells: [] }] : []),
+        ...(sec.heading ? [{ cells: [sec.heading], bold: true }] : []),
+        ...sec.paragraphs.map((p) => ({ cells: [p] })),
+        ...(sec.table ? [{ cells: [] }, { cells: sec.table.columns, bold: true }, ...sec.table.rows.map((r) => ({ cells: r }))] : []),
+      ],
+    }))
+    return { blob: new Blob([writeXlsx(sheets) as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), ext: 'xlsx' }
+  }
+  if (f === 'csv') {
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const lines: string[] = [esc(doc.title), esc(`${appName} · generated ${new Date().toLocaleString()}`), '']
     for (const s of doc.sections) {
@@ -202,7 +222,7 @@ export function buildFromDoc(format: string, doc: OutputDoc, appName: string): {
       }
       lines.push('')
     }
-    return { blob: new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }), ext: 'csv' }
+    return { blob: new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv' }), ext: 'csv' }
   }
   if (f === 'pdf' || f === 'other' || !f) {
     const lines: { text: string; size?: number; bold?: boolean; color?: [number, number, number]; gap?: number }[] = [

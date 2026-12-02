@@ -74,6 +74,7 @@ export const BLOCKS: Record<BlockType, BlockDef> = {
     defaultName: 'New Output',
     fields: [
       { key: 'format', label: 'Format', placeholder: '', options: ['PDF', 'Word', 'Excel', 'CSV', 'HTML', 'Other'] },
+      { key: 'template', label: 'Template to follow', placeholder: 'Name of a template attached in the AI assistant (optional)' },
       { key: 'notes', label: 'Notes', placeholder: 'Anything else to keep in mind', rows: 2 },
     ],
   },

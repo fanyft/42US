@@ -1,3 +1,4 @@
+import type { ProjectTemplate } from '../types'
 import { useState } from 'react'
 import { ArrowLeft, Check, Info, Lock, Monitor, RefreshCw, RotateCcw, Tablet, Workflow } from 'lucide-react'
 import type { AppSpec } from '../build/spec'
@@ -13,7 +14,7 @@ interface Props {
   onRebuildFull: () => void
   storageKey?: string
   ai?: AIProvider
-  app?: { appName: string; appInstructions: string }
+  app?: { appName: string; appInstructions: string; templates?: ProjectTemplate[] }
 }
 
 export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildFull, storageKey, ai, app }: Props) {
