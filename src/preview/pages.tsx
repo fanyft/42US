@@ -21,8 +21,8 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
-import { DOMAIN_META, type Item } from '../build/sampleData'
-import { firstResultPage, uploadPage, useApp } from './state'
+import { metaFor, type Item } from '../build/sampleData'
+import { firstResultPage, templateOf, uploadPage, useApp } from './state'
 
 /* ---------------------------- shared ---------------------------- */
 
@@ -116,16 +116,45 @@ export function OutputButtons({ wf }: { wf: SpecWorkflow }) {
   )
 }
 
+/** Says whether results came from the user's files or are sample data. */
+function SourceNote({ wf }: { wf: SpecWorkflow }) {
+  const { state, go } = useApp()
+  const s = state[wf.id]
+  if (s.status !== 'done') return null
+  const up = uploadPage(wf)
+  if (s.source === 'files')
+    return (
+      <div className="mb-4 flex items-start gap-2 rounded-xl border border-green-200 bg-green-50 px-3.5 py-2.5 text-[12.5px] text-green-900">
+        <FileText size={15} className="mt-px shrink-0" />
+        <span>
+          <b className="font-semibold">Results from your files</b> ({s.files.join(', ')}). {s.summary}
+        </span>
+      </div>
+    )
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12.5px] text-amber-900">
+      <span className="min-w-0 flex-1">
+        <b className="font-semibold">Sample results.</b> {s.runNote ?? 'Upload your own files and run again to have them analyzed.'}
+      </span>
+      {up && (
+        <button onClick={() => go({ kind: 'page', pageId: up.id })} className="shrink-0 rounded-lg px-2 py-1 font-medium underline-offset-2 hover:underline">
+          Upload files
+        </button>
+      )}
+    </div>
+  )
+}
+
 /* ---------------------------- upload ---------------------------- */
 
 export function UploadPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   const { state, addFiles, removeFile, run, browse, spec } = useApp()
   const s = state[wf.id]
-  const meta = DOMAIN_META[wf.domain]
+  const meta = metaFor(wf)
   const input = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
   const docText = wf.inputs.map((i) => i.instructions).join(' ')
-  const accepts = /\bpdf\b/i.test(docText) && !/word|excel/i.test(docText) ? 'PDF' : meta.accept
+  const accepts = wf.design ? meta.accept : /\bpdf\b/i.test(docText) && !/word|excel/i.test(docText) ? 'PDF' : meta.accept
   const next = firstResultPage(wf)
   return (
     <div className="mx-auto max-w-3xl">
@@ -139,13 +168,13 @@ export function UploadPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
         onDrop={(e) => {
           e.preventDefault()
           setOver(false)
-          addFiles(wf.id, Array.from(e.dataTransfer.files).map((f) => f.name))
+          addFiles(wf.id, Array.from(e.dataTransfer.files))
         }}
         onClick={() => input.current?.click()}
         className={`cursor-pointer rounded-2xl border-2 border-dashed bg-white px-6 py-12 text-center transition ${over ? 'border-current bg-slate-50' : 'border-slate-300 hover:border-slate-400'}`}
         style={over ? { color: spec.accent } : undefined}
       >
-        <input ref={input} type="file" multiple hidden onChange={(e) => addFiles(wf.id, Array.from(e.target.files ?? []).map((f) => f.name))} />
+        <input ref={input} type="file" multiple hidden onChange={(e) => addFiles(wf.id, Array.from(e.target.files ?? []))} />
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl" style={{ background: spec.accentSoft, color: spec.accent }}>
           <CloudUpload size={22} />
         </div>
@@ -222,23 +251,25 @@ function FileIcon({ name }: { name: string }) {
 export function ReviewPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   const { state, setItemStatus, editItem, spec } = useApp()
   const s = state[wf.id]
-  const meta = DOMAIN_META[wf.domain]
+  const meta = metaFor(wf)
   const [filter, setFilter] = useState<string>('All')
   const [active, setActive] = useState<string | undefined>()
   const [editing, setEditing] = useState<string | undefined>()
   const [draft, setDraft] = useState('')
-  const reviewable = s.items.filter((i) => wf.domain !== 'tb' || i.category !== 'Within threshold')
+  const dom = templateOf(wf, s)
+  const reviewable = s.items.filter((i) => dom !== 'tb' || i.category !== 'Within threshold')
   const shown = reviewable.filter((i) => filter === 'All' || i.category === filter || (filter === 'Open' && i.status === 'open'))
   const counts = {
     open: reviewable.filter((i) => i.status === 'open').length,
     approved: reviewable.filter((i) => i.status === 'approved').length,
     dismissed: reviewable.filter((i) => i.status === 'dismissed').length,
   }
-  const split = wf.domain !== 'tb'
+  const split = dom !== 'tb'
 
   return (
     <div>
       <PageHeader title={page.name} description={page.description} actions={<OutputButtons wf={wf} />} />
+      <SourceNote wf={wf} />
       {wf.decisions.length > 0 && s.decisionPath && (
         <div className="mb-4 flex items-center gap-2 rounded-xl border border-cyan-200 bg-cyan-50 px-3.5 py-2 text-[12.5px] text-cyan-900">
           <Sparkles size={14} /> {wf.decisions[0].block.name}: <b>{s.decisionPath}</b>
@@ -251,11 +282,11 @@ export function ReviewPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
           {split && (
             <div className="h-[420px] overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 lg:sticky lg:top-0 lg:h-[calc(100vh-190px)] lg:min-h-[460px]">
               <div className="flex items-center gap-2 border-b border-slate-200 bg-white px-4 py-2.5 text-[12.5px] text-slate-600">
-                <FileText size={14} /> {s.files[0] ?? meta.fileNames[0]}
-                <span className="ml-auto text-slate-400">Page 3 of 24</span>
+                <FileText size={14} /> {s.docPreview?.name ?? s.files[0] ?? meta.fileNames[0]}
+                <span className="ml-auto text-slate-400">{s.docPreview ? 'Extracted text' : 'Page 3 of 24'}</span>
               </div>
               <div className="h-full overflow-auto p-3 pb-16 md:p-5">
-                <DocumentViewer wf={wf} items={reviewable} activeId={active} onPick={setActive} />
+                <DocumentViewer wf={wf} items={reviewable} activeId={active} onPick={setActive} dom={dom} doc={s.docPreview} />
               </div>
             </div>
           )}
@@ -359,7 +390,7 @@ export function ReviewPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
                           setEditing(it.id)
                         }}
                       >
-                        <Pencil size={12} /> {wf.domain === 'tb' ? 'Explain' : 'Edit'}
+                        <Pencil size={12} /> {dom === 'tb' ? 'Explain' : 'Edit'}
                       </Btn>
                     </div>
                   )}
@@ -374,7 +405,7 @@ export function ReviewPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   )
 }
 
-function DocumentViewer({ wf, items, activeId, onPick }: { wf: SpecWorkflow; items: Item[]; activeId?: string; onPick: (id: string) => void }) {
+function DocumentViewer({ items, activeId, onPick, dom, doc }: { wf: SpecWorkflow; items: Item[]; activeId?: string; onPick: (id: string) => void; dom: string; doc?: { name: string; text: string } }) {
   const mark = (anchor: string) => items.find((i) => i.anchor === anchor && i.status !== 'dismissed')
   const H = ({ anchor, children }: { anchor: string; children: ReactNode }) => {
     const it = mark(anchor)
@@ -390,7 +421,14 @@ function DocumentViewer({ wf, items, activeId, onPick }: { wf: SpecWorkflow; ite
       </span>
     )
   }
-  if (wf.domain === 'fs') {
+  if (doc?.text) {
+    return (
+      <div className="mx-auto max-w-[620px] rounded-md bg-white px-5 py-5 shadow-md">
+        <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.55] text-slate-700">{doc.text.slice(0, 12000)}</pre>
+      </div>
+    )
+  }
+  if (dom === 'fs') {
     const rows: [string, string, string, string?][] = [
       ['Cash and cash equivalents', '1,204,800', '1,688,300'],
       ['Accounts receivable, net', '1,512,600', '1,377,200'],
@@ -511,10 +549,11 @@ function DocumentViewer({ wf, items, activeId, onPick }: { wf: SpecWorkflow; ite
 export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   const { state, spec } = useApp()
   const s = state[wf.id]
-  const meta = DOMAIN_META[wf.domain]
-  const flagged = s.items.filter((i) => i.category !== 'Within threshold' && i.category !== 'Ready' && i.category !== 'Informational')
+  const meta = metaFor(wf)
+  const dom = templateOf(wf, s)
+  const flagged = dom === 'generic' ? s.items.filter((i) => i.severity !== 'low') : s.items.filter((i) => i.category !== 'Within threshold' && i.category !== 'Ready' && i.category !== 'Informational')
   const bars = useMemo(() => {
-    if (wf.domain === 'tb')
+    if (dom === 'tb')
       return s.items
         .map((i) => ({ label: String(i.cols?.account ?? i.title), value: Number(i.cols?._abs ?? 0), display: String(i.cols?.change ?? '') }))
         .sort((a, b) => b.value - a.value)
@@ -522,11 +561,12 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
     const by = new Map<string, number>()
     s.items.forEach((i) => by.set(i.category, (by.get(i.category) ?? 0) + 1))
     return [...by.entries()].map(([label, value]) => ({ label, value, display: String(value) }))
-  }, [s.items, wf.domain])
+  }, [s.items, dom])
   const max = Math.max(...bars.map((b) => b.value), 1)
   return (
     <div>
       <PageHeader title={page.name} description={page.description} actions={<OutputButtons wf={wf} />} />
+      <SourceNote wf={wf} />
       {s.status !== 'done' ? (
         <EmptyRun wf={wf} />
       ) : (
@@ -534,7 +574,7 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {[
               ['Files processed', s.files.length],
-              [wf.domain === 'tb' ? 'Accounts analyzed' : 'Items reviewed', s.items.length],
+              [dom === 'tb' ? 'Accounts analyzed' : `${meta.itemNoun[0].toUpperCase()}${meta.itemNoun.slice(1)}s`, s.items.length],
               [`Flagged`, flagged.length],
               ['Resolved', flagged.filter((i) => i.status !== 'open').length],
             ].map(([k, v]) => (
@@ -546,7 +586,7 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
           </div>
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
-              <div className="text-[13.5px] font-semibold text-slate-800">{wf.domain === 'tb' ? 'Largest movements vs prior year' : `${meta.itemNoun[0].toUpperCase()}${meta.itemNoun.slice(1)}s by type`}</div>
+              <div className="text-[13.5px] font-semibold text-slate-800">{dom === 'tb' ? 'Largest movements vs prior year' : `${meta.itemNoun[0].toUpperCase()}${meta.itemNoun.slice(1)}s by type`}</div>
               <div className="mt-4 space-y-2.5">
                 {bars.map((b) => (
                   <div key={b.label} className="group" title={`${b.label}: ${b.display}`}>
@@ -561,7 +601,7 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
                 ))}
               </div>
             </div>
-            <ItemsTable wf={wf} items={wf.domain === 'tb' ? flagged : s.items} compact />
+            <ItemsTable wf={wf} items={dom === 'tb' ? flagged : s.items} compact />
           </div>
         </>
       )}
@@ -573,7 +613,7 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
 
 export function ItemsTable({ wf, items, compact }: { wf: SpecWorkflow; items: Item[]; compact?: boolean }) {
   const { setItemStatus, editItem } = useApp()
-  const meta = DOMAIN_META[wf.domain]
+  const meta = metaFor(wf)
   const cols = compact ? meta.columns.slice(0, 3) : meta.columns
   const [editing, setEditing] = useState<string>()
   const [draft, setDraft] = useState('')
@@ -659,6 +699,7 @@ export function TablePage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   return (
     <div>
       <PageHeader title={page.name} description={page.description} actions={<OutputButtons wf={wf} />} />
+      <SourceNote wf={wf} />
       {s.status !== 'done' ? <EmptyRun wf={wf} /> : <ItemsTable wf={wf} items={s.items} />}
     </div>
   )
@@ -688,6 +729,7 @@ export function GenericPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) 
           </>
         }
       />
+      <SourceNote wf={wf} />
       {page.block?.fields.displays && (
         <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3">
           {page.block.fields.displays

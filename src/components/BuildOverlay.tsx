@@ -6,10 +6,14 @@ interface Props {
   spec: AppSpec
   mode: 'build' | 'update' | 'rebuild'
   onDone: () => void
+  /** Claude is designing the app; the overlay waits on its step until this turns false */
+  pending?: boolean
+  /** Whether a Claude design step is part of this build */
+  ai?: boolean
 }
 
-export default function BuildOverlay({ spec, mode, onDone }: Props) {
-  const steps = useMemo(() => {
+export default function BuildOverlay({ spec, mode, onDone, pending, ai }: Props) {
+  const baseSteps = useMemo(() => {
     if (mode === 'update') {
       const ch = spec.changes ?? []
       const touched = new Set(ch.map((c) => c.workflowId).filter(Boolean))
@@ -40,6 +44,17 @@ export default function BuildOverlay({ spec, mode, onDone }: Props) {
       { title: 'Preparing the preview', lines: ['Loading realistic sample data', ...spec.notes.slice(0, 2)] },
     ]
   }, [spec, mode])
+  const steps = useMemo(() => {
+    if (!ai) return baseSteps.map((x) => ({ ...x, claude: false }))
+    const claudeStep = {
+      title: mode === 'update' ? 'Redesigning the changed parts with Claude' : 'Designing the app with Claude',
+      lines: ['Reading your flowchart and instructions', 'Deciding what each step checks and produces', 'Creating realistic sample results'],
+      claude: true,
+    }
+    const list = baseSteps.map((x) => ({ ...x, claude: false }))
+    list.splice(list.length - 1, 0, claudeStep)
+    return list
+  }, [baseSteps, ai, mode])
 
   const [active, setActive] = useState(0)
   const [lineCount, setLineCount] = useState(0)
@@ -51,15 +66,16 @@ export default function BuildOverlay({ spec, mode, onDone }: Props) {
     }
     const total = Math.max(steps[active].lines.length, 1)
     if (lineCount < total) {
-      const t = setTimeout(() => setLineCount((c) => c + 1), 260)
+      const t = setTimeout(() => setLineCount((c) => c + 1), steps[active].claude ? 700 : 260)
       return () => clearTimeout(t)
     }
+    if (steps[active].claude && pending) return
     const t = setTimeout(() => {
       setActive((a) => a + 1)
       setLineCount(0)
     }, 380)
     return () => clearTimeout(t)
-  }, [active, lineCount, steps, onDone])
+  }, [active, lineCount, steps, onDone, pending])
 
   const pct = Math.min(100, Math.round(((active + (lineCount / Math.max(steps[active]?.lines.length ?? 1, 1)) * 0.9) / steps.length) * 100))
 
@@ -96,6 +112,11 @@ export default function BuildOverlay({ spec, mode, onDone }: Props) {
                         {l}
                       </li>
                     ))}
+                    {s.claude && state === 'active' && pending && lineCount >= s.lines.length && (
+                      <li className="flex items-center gap-1.5 text-[12.5px] font-medium text-indigo-600">
+                        <Loader2 size={12} className="animate-spin" /> Waiting for Claude. This usually takes 20 to 60 seconds.
+                      </li>
+                    )}
                   </ul>
                 )}
               </li>

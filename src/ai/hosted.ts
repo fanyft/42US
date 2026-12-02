@@ -91,6 +91,25 @@ export class HostedClaudeProvider implements AIProvider {
     }
   }
 
+  async json<T>(prompt: string): Promise<T> {
+    if (this.off) throw new Error('Claude isn’t available in this view.')
+    try {
+      return await this.sample.json<T>(prompt, { modelTier: 'default', cache: false })
+    } catch (e) {
+      const code = (e as SampleError)?.code ?? 'upstream_error'
+      if (FATAL.has(code)) this.off = true
+      const msg: Record<string, string> = {
+        not_granted: 'Claude access wasn’t allowed for this page.',
+        sampling_disabled: 'Claude isn’t enabled for this account.',
+        rate_limited: 'Claude is busy or a usage limit was reached.',
+        invalid_json: 'Claude’s answer couldn’t be read.',
+        prompt_too_large: 'The files are too large to send in one request.',
+        refused: 'Claude declined this request.',
+      }
+      throw new Error(msg[code] ?? 'Claude couldn’t be reached.')
+    }
+  }
+
   async chat(req: AIRequest): Promise<AIResponse> {
     const turns: Turn[] = [{ role: 'user', content: RULES }]
     for (const m of req.history.slice(-10)) {

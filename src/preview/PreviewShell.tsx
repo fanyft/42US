@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Info, Lock, Monitor, RefreshCw, RotateCcw, Tablet, Wo
 import type { AppSpec } from '../build/spec'
 import GeneratedApp from './GeneratedApp'
 import { useIsMobile } from '../lib/useIsMobile'
+import type { AIProvider } from '../ai/types'
 
 interface Props {
   spec: AppSpec
@@ -11,9 +12,11 @@ interface Props {
   onUpdate: () => void
   onRebuildFull: () => void
   storageKey?: string
+  ai?: AIProvider
+  app?: { appName: string; appInstructions: string }
 }
 
-export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildFull, storageKey }: Props) {
+export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildFull, storageKey, ai, app }: Props) {
   const [device, setDevice] = useState<'desktop' | 'tablet'>('desktop')
   const [info, setInfo] = useState(false)
   const mobile = useIsMobile()
@@ -110,7 +113,7 @@ export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildF
             <span className="w-12" />
           </div>
           <div className="min-h-0 flex-1">
-            <GeneratedApp key={spec.buildId} spec={spec} storageKey={storageKey} />
+            <GeneratedApp key={spec.buildId} spec={spec} storageKey={storageKey} ai={ai} app={app} />
           </div>
         </div>
       </div>

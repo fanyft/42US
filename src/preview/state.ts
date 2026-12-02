@@ -10,7 +10,18 @@ export interface WfState {
   sent: Record<string, number>
   decisionPath?: string
   runAt?: number
+  /** Where the current results came from */
+  source?: 'files' | 'sample'
+  /** One-line summary of the results (from Claude) */
+  summary?: string
+  /** Text of the first uploaded file, for the document panel */
+  docPreview?: { name: string; text: string }
+  /** Why the run fell back to sample results, if it did */
+  runNote?: string
 }
+
+/** Built-in subject templates only apply when neither Claude's design nor real files drive the results. */
+export const templateOf = (wf: { domain: string; design?: unknown }, s?: WfState) => (wf.design || s?.source === 'files' ? 'generic' : wf.domain)
 
 export type Route = { kind: 'home' } | { kind: 'page'; pageId: string } | { kind: 'outputs'; wfId: string }
 
@@ -19,7 +30,7 @@ export interface AppCtx {
   state: Record<string, WfState>
   route: Route
   go: (r: Route) => void
-  addFiles: (wfId: string, files: string[]) => void
+  addFiles: (wfId: string, files: (string | File)[]) => void
   removeFile: (wfId: string, name: string) => void
   run: (wfId: string) => void
   setItemStatus: (wfId: string, itemId: string, status: ItemStatus) => void

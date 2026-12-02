@@ -57,4 +57,6 @@ export interface AIProvider {
   readonly live: boolean
   chat(req: AIRequest): Promise<AIResponse>
   improveBlock(req: { project: Project; blockId: string }): Promise<AIResponse>
+  /** Free-form JSON task (app design, analysing uploaded files). Absent when no live model is connected. */
+  json?<T>(prompt: string): Promise<T>
 }

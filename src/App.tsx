@@ -15,6 +15,7 @@ import { HostedClaudeProvider } from './ai/hosted'
 import { suggestionsFor } from './ai/mock'
 import type { ChatMessage, Proposal, Scope } from './ai/types'
 import { compileApp, fingerprint, updateApp, type AppSpec } from './build/spec'
+import { designApp } from './build/design'
 import TopBar from './components/TopBar'
 import BlockLibrary from './components/BlockLibrary'
 import Canvas from './components/Canvas'
@@ -64,7 +65,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     // Builds saved before incremental updates existed
     return b ? { ...b, buildId: b.buildId ?? `b${b.builtAt}`, version: b.version ?? 1 } : null
   })
-  const [building, setBuilding] = useState<{ spec: AppSpec; mode: 'build' | 'update' | 'rebuild' } | null>(null)
+  const [building, setBuilding] = useState<{ spec: AppSpec; mode: 'build' | 'update' | 'rebuild'; pending?: boolean; ai?: boolean } | null>(null)
+  const buildSeq = useRef(0)
   const [instrOpen, setInstrOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusKey, setFocusKey] = useState(0)
@@ -310,8 +312,12 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       return
     }
     const clean = stripMarks(project)
+    const ai = provider.name === 'Claude' && provider.json ? provider : undefined
+    let spec: AppSpec
+    let buildMode: 'build' | 'update' | 'rebuild'
+    let redesign: Set<string> | undefined
     if (built && mode === 'update') {
-      const spec = updateApp(built, clean, messages)
+      spec = updateApp(built, clean, messages)
       if (!spec.changes?.length) {
         // Nothing the app depends on changed (e.g. blocks were only moved)
         const same = { ...built, fingerprint: spec.fingerprint }
@@ -320,11 +326,28 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         setView('preview')
         return
       }
-      setBuilding({ spec, mode: 'update' })
-      return
+      buildMode = 'update'
+      // Only workflows the update touched (or that were never designed) go back to Claude
+      redesign = new Set(spec.workflows.filter((w) => !w.design).map((w) => w.id))
+    } else {
+      if (mode === 'rebuild') removeKey(appStateKey(projectId))
+      spec = compileApp(clean, messages)
+      buildMode = built ? 'rebuild' : 'build'
     }
-    if (mode === 'rebuild') removeKey(appStateKey(projectId))
-    setBuilding({ spec: compileApp(clean, messages), mode: built ? 'rebuild' : 'build' })
+    const seq = ++buildSeq.current
+    const needsAI = !!ai && (!redesign || redesign.size > 0)
+    if (!ai) spec = { ...spec, notes: ['Built without AI: results use built-in templates. Open this page in claude.ai to let Claude design and run the app.', ...spec.notes] }
+    setBuilding({ spec, mode: buildMode, pending: needsAI, ai: needsAI })
+    if (!needsAI) return
+    designApp(ai!, clean, spec, redesign)
+      .then((designed) => {
+        if (seq !== buildSeq.current) return
+        setBuilding((b) => (b ? { ...b, spec: { ...designed, notes: ['Designed by Claude from your flowchart and instructions.', ...designed.notes] }, pending: false } : b))
+      })
+      .catch((e: Error) => {
+        if (seq !== buildSeq.current) return
+        setBuilding((b) => (b ? { ...b, spec: { ...b.spec, notes: [`Claude couldn’t design the app (${e.message}); built-in templates were used.`, ...b.spec.notes] }, pending: false } : b))
+      })
   }
   const onBuilt = useCallback(() => {
     setBuilding((b) => {
@@ -566,7 +589,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         )}
       </div>
 
-      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} />}
+      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} ai={provider.name === 'Claude' ? provider : undefined} app={{ appName: project.appName, appInstructions: project.appInstructions }} />}
 
       <AppInstructionsDialog open={instrOpen} value={project.appInstructions} onClose={() => setInstrOpen(false)} onSave={(v) => store.update((p) => ({ ...p, appInstructions: v }))} />
       <SettingsDialog
@@ -583,7 +606,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           }
         }}
       />
-      {building && <BuildOverlay spec={building.spec} mode={building.mode} onDone={onBuilt} />}
+      {building && <BuildOverlay spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} />}
     </div>
   )
 }

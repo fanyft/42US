@@ -3,6 +3,7 @@ import { isBlock } from '../types'
 import { getWorkflows } from '../lib/graph'
 import { findTool, sentence } from '../ai/text'
 import type { ChatMessage } from '../ai/types'
+import type { WorkflowDesign } from './design'
 
 export type Domain = 'fs' | 'tb' | 'invoice' | 'contract' | 'bank' | 'generic'
 export type PageKind = 'upload' | 'review' | 'dashboard' | 'table' | 'generic'
@@ -43,6 +44,8 @@ export interface SpecWorkflow {
   pushConnectors: SpecBlock[]
   decisions: SpecDecision[]
   steps: SpecBlock[]
+  /** Designed by Claude at build time (absent when built without AI) */
+  design?: WorkflowDesign
 }
 
 export interface AppSpec {
@@ -61,6 +64,8 @@ export interface AppSpec {
   version: number
   /** What the last update changed (absent for a fresh build) */
   changes?: SpecChange[]
+  /** True when Claude designed the app's workflows */
+  aiBuilt?: boolean
   counts: { workflows: number; pages: number; blocks: number; connections: number; connectors: number }
 }
 
@@ -316,7 +321,11 @@ export function updateApp(prev: AppSpec, project: Project, chat: ChatMessage[] =
   const next = compileApp(project, chat)
   alignWorkflows(prev, next)
   const changes = diffSpecs(prev, next)
-  return { ...next, buildId: prev.buildId, version: changes.length ? prev.version + 1 : prev.version, changes }
+  // Keep Claude's design for workflows the update didn't touch
+  const touched = new Set(changes.map((c) => c.workflowId).filter(Boolean))
+  const prevById = new Map(prev.workflows.map((w) => [w.id, w]))
+  next.workflows = next.workflows.map((w) => (!touched.has(w.id) && prevById.get(w.id)?.design ? { ...w, design: prevById.get(w.id)!.design } : w))
+  return { ...next, aiBuilt: prev.aiBuilt, buildId: prev.buildId, version: changes.length ? prev.version + 1 : prev.version, changes }
 }
 
 const KIND_LABEL: Record<ChangeKind, string> = {

@@ -22,8 +22,11 @@ import {
 import { describeChange, type AppSpec, type PageKind, type SpecBlock, type SpecChange, type SpecWorkflow } from '../build/spec'
 import type { Item } from '../build/sampleData'
 import { readJSON, writeJSON } from '../state/projects'
-import { DOMAIN_META, generateItems } from '../build/sampleData'
+import { metaFor, generateItems } from '../build/sampleData'
 import { buildOutput, download } from '../build/files'
+import { analyzeFiles } from '../build/design'
+import { extractText } from '../build/fileText'
+import type { AIProvider } from '../ai/types'
 import { AppContext, firstResultPage, uploadPage, useApp as useAppCtx, type AppCtx, type Route, type WfState } from './state'
 import { DashboardPage, GenericPage, OutputsPage, ReviewPage, TablePage, UploadPage } from './pages'
 
@@ -36,7 +39,7 @@ const kindIcon: Record<PageKind, typeof Home> = {
 }
 
 type Modal =
-  | { kind: 'run'; wf: SpecWorkflow; step: number }
+  | { kind: 'run'; wf: SpecWorkflow; step: number; done: boolean; live: boolean }
   | { kind: 'connect'; tool: string; then: () => void }
   | { kind: 'browse'; wf: SpecWorkflow; connector: SpecBlock; picked: string[] }
   | { kind: 'send'; wf: SpecWorkflow; connector: SpecBlock }
@@ -87,7 +90,9 @@ interface Saved {
   seenVersion?: number
 }
 
-export default function GeneratedApp({ spec, storageKey }: { spec: AppSpec; storageKey?: string }) {
+export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppSpec; storageKey?: string; ai?: AIProvider; app?: { appName: string; appInstructions: string } }) {
+  // Uploaded File objects (kept in memory only; names are persisted with the state)
+  const fileObjs = useRef(new Map<string, Map<string, File>>())
   const [boot] = useState(() => {
     const saved = storageKey ? readJSON<Saved>(storageKey) : null
     if (!saved || saved.buildId !== spec.buildId) return { state: initState(spec), route: { kind: 'home' } as Route, seen: 0 }
@@ -153,13 +158,18 @@ export default function GeneratedApp({ spec, storageKey }: { spec: AppSpec; stor
     [connected],
   )
 
-  // Run animation
+  // Run animation: steps advance on a timer, the last one waits until the results are ready
   useEffect(() => {
     if (modal?.kind !== 'run') return
     const wf = modal.wf
     const total = wf.processes.length + wf.decisions.length + 1
-    if (modal.step < total) {
-      const t = setTimeout(() => setModal({ ...modal, step: modal.step + 1 }), 900)
+    if (modal.step < total - 1) {
+      const t = setTimeout(() => setModal({ ...modal, step: modal.step + 1 }), modal.live ? 1100 : 900)
+      return () => clearTimeout(t)
+    }
+    if (modal.step === total - 1) {
+      if (!modal.done) return
+      const t = setTimeout(() => setModal({ ...modal, step: total }), 500)
       return () => clearTimeout(t)
     }
     const t = setTimeout(() => {
@@ -168,9 +178,49 @@ export default function GeneratedApp({ spec, storageKey }: { spec: AppSpec; stor
       if (next) setRoute({ kind: 'page', pageId: next.id })
       else if (wf.outputs.length) setRoute({ kind: 'outputs', wfId: wf.id })
       toast('Processing complete')
-    }, 600)
+    }, 500)
     return () => clearTimeout(t)
   }, [modal, toast])
+
+  const stateRef = useRef(state)
+  stateRef.current = state
+
+  const runWorkflow = useCallback(
+    async (wfId: string) => {
+      const wf = spec.workflows.find((w) => w.id === wfId)!
+      const names = stateRef.current[wfId]?.files ?? []
+      const objs = fileObjs.current.get(wfId) ?? new Map<string, File>()
+      const real = names.map((n) => objs.get(n)).filter((f): f is File => !!f)
+      const live = !!ai?.json && real.length > 0
+      const total = wf.processes.length + wf.decisions.length + 1
+      patch(wfId, (s) => ({ ...s, status: 'running', generated: {}, files: s.files.length ? s.files : metaFor(wf).fileNames }))
+      setModal({ kind: 'run', wf, step: 0, done: false, live })
+      const minTime = new Promise((r) => setTimeout(r, live ? 1500 : total * 900))
+
+      let result: Partial<WfState> & { items: Item[] }
+      if (live) {
+        try {
+          const texts = await Promise.all(real.map(async (f) => ({ name: f.name, ...(await extractText(f)) })))
+          const r = await analyzeFiles(ai!, app ?? { appName: spec.name, appInstructions: '' }, wf, texts)
+          const firstDoc = texts.find((t) => t.text.trim())
+          result = { items: r.items, summary: r.summary, source: 'files', runNote: undefined, docPreview: firstDoc ? { name: firstDoc.name, text: firstDoc.text.slice(0, 12000) } : undefined }
+        } catch (e) {
+          result = { items: generateItems(wf), source: 'sample', docPreview: undefined, summary: undefined, runNote: `Claude couldn’t analyze your files (${(e as Error).message}), so sample results are shown.` }
+        }
+      } else {
+        const why = !names.length || names.every((n) => metaFor(wf).fileNames.includes(n))
+          ? 'These come from the sample files.'
+          : !ai?.json
+            ? 'Claude isn’t connected in this view, so your files weren’t read.'
+            : 'Your files need to be added again after the page reloads.'
+        result = { items: generateItems(wf), source: 'sample', docPreview: undefined, summary: undefined, runNote: `${why} Upload your own files and run again to have them analyzed.` }
+      }
+      await minTime
+      patch(wfId, (s) => ({ ...s, ...result, status: 'done', runAt: Date.now(), decisionPath: decisionPathFor(wf, result.items) }))
+      setModal((m) => (m && m.kind === 'run' && m.wf.id === wfId ? { ...m, done: true } : m))
+    },
+    [spec, ai, app, patch],
+  )
 
   const ctx: AppCtx = useMemo(
     () => ({
@@ -180,16 +230,16 @@ export default function GeneratedApp({ spec, storageKey }: { spec: AppSpec; stor
       go: navigate,
       generating,
       toast,
-      addFiles: (wfId, files) => files.length && patch(wfId, (s) => ({ ...s, files: [...new Set([...s.files, ...files])], status: s.status === 'done' ? 'done' : 'ready' })),
-      removeFile: (wfId, name) => patch(wfId, (s) => ({ ...s, files: s.files.filter((f) => f !== name), status: s.files.length > 1 ? s.status : 'empty' })),
-      run: (wfId) => {
-        const wf = spec.workflows.find((w) => w.id === wfId)!
-        const items = generateItems(wf)
-        const decisionPath = decisionPathFor(wf, items)
-        patch(wfId, (s) => ({ ...s, status: 'running', items, generated: {}, decisionPath, files: s.files.length ? s.files : DOMAIN_META[wf.domain].fileNames }))
-        setModal({ kind: 'run', wf, step: 0 })
-        setTimeout(() => patch(wfId, (s) => ({ ...s, status: 'done', runAt: Date.now() })), (wf.processes.length + wf.decisions.length + 1) * 900 + 500)
+      addFiles: (wfId, files) => {
+        if (!files.length) return
+        const m = fileObjs.current.get(wfId) ?? new Map<string, File>()
+        for (const f of files) if (typeof f !== 'string') m.set(f.name, f)
+        fileObjs.current.set(wfId, m)
+        const names = files.map((f) => (typeof f === 'string' ? f : f.name))
+        patch(wfId, (s) => ({ ...s, files: [...new Set([...s.files, ...names])], status: s.status === 'done' ? 'done' : 'ready' }))
       },
+      removeFile: (wfId, name) => patch(wfId, (s) => ({ ...s, files: s.files.filter((f) => f !== name), status: s.files.length > 1 ? s.status : 'empty' })),
+      run: (wfId) => void runWorkflow(wfId),
       setItemStatus: (wfId, itemId, status) => patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, status } : i)), generated: {} })),
       editItem: (wfId, itemId, p) => patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, ...p } : i)), generated: {} })),
       generate: (wf, o) => {
@@ -209,7 +259,7 @@ export default function GeneratedApp({ spec, storageKey }: { spec: AppSpec; stor
           workflowName: wf.name,
           files: s.files,
           items: s.items.filter((i) => i.category !== 'Within threshold'),
-          columns: DOMAIN_META[wf.domain].columns,
+          columns: metaFor(wf).columns,
         })
         download(blob, `${o.name.replace(/[^\w-]+/g, '_')}.${ext}`).then((r) => {
           if (r === 'unavailable') toast('Downloads aren’t available in this view')
@@ -219,7 +269,7 @@ export default function GeneratedApp({ spec, storageKey }: { spec: AppSpec; stor
       send: (wf, c) => withConnection(c.fields.tool || c.name, () => setModal({ kind: 'send', wf, connector: c })),
       browse: (wf, c) => withConnection(c.fields.tool || c.name, () => setModal({ kind: 'browse', wf, connector: c, picked: [] })),
     }),
-    [spec, state, route, generating, toast, patch, withConnection, navigate],
+    [spec, state, route, generating, toast, patch, withConnection, navigate, runWorkflow],
   )
 
   const currentWf =
@@ -445,7 +495,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
   if (modal.kind === 'run') {
     const wf = modal.wf
     const steps = [
-      { name: `Reading ${ctx.state[wf.id].files.length || DOMAIN_META[wf.domain].fileNames.length} file(s)`, detail: 'Extracting text and tables' },
+      { name: `Reading ${ctx.state[wf.id].files.length || metaFor(wf).fileNames.length} file(s)`, detail: modal.live ? 'Extracting the text of your files' : 'Extracting text and tables' },
       ...wf.processes.map((p) => ({ name: p.name, detail: p.instructions })),
       ...wf.decisions.map((d) => ({ name: d.block.name, detail: ctx.state[wf.id].decisionPath ?? d.block.instructions })),
     ]
@@ -471,6 +521,11 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
             )
           })}
         </ol>
+        {modal.live && !modal.done && modal.step >= steps.length - 1 && (
+          <div className="flex items-center gap-2 border-t border-slate-100 bg-slate-50 px-6 py-3 text-[12.5px] text-slate-600">
+            <Sparkles size={14} className="text-indigo-500" /> Claude is reading your files. This can take up to a minute.
+          </div>
+        )}
       </ModalShell>
     )
   }
@@ -512,7 +567,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
   }
 
   if (modal.kind === 'browse') {
-    const meta = DOMAIN_META[modal.wf.domain]
+    const meta = metaFor(modal.wf)
     const files = [...meta.fileNames, 'Archive_2024.zip', 'Board_Minutes_Q3.pdf']
     const tool = modal.connector.fields.tool || modal.connector.name
     return (

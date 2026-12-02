@@ -195,6 +195,23 @@ export class ClaudeAIProvider implements AIProvider {
     }
   }
 
+  async json<T>(prompt: string): Promise<T> {
+    const response = await this.client.beta.messages.create({
+      model: MODEL,
+      max_tokens: 16000,
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      output_config: { effort: 'medium' },
+      messages: [{ role: 'user', content: `${prompt}\n\nReply with only the JSON value, no other text.` }],
+    })
+    if (response.stop_reason === 'refusal') throw new Error('Claude declined this request.')
+    const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+    const start = text.search(/[[{]/)
+    const end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'))
+    if (start < 0 || end < start) throw new Error('Claude’s answer couldn’t be read.')
+    return JSON.parse(text.slice(start, end + 1)) as T
+  }
+
   async chat(req: AIRequest): Promise<AIResponse> {
     const history: Anthropic.Beta.Messages.BetaMessageParam[] = []
     for (const m of req.history.slice(-10)) {

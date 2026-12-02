@@ -101,7 +101,15 @@ export const DOMAIN_META: Record<Domain, DomainMeta> = {
 
 const fmt = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 0 })
 
+/** Result shape for a workflow: Claude's design when the app was built with AI, else the built-in domain template. */
+export function metaFor(wf: SpecWorkflow): DomainMeta {
+  const d = wf.design
+  if (!d) return DOMAIN_META[wf.domain]
+  return { fileNames: d.sampleFiles.length ? d.sampleFiles : DOMAIN_META[wf.domain].fileNames, accept: d.accept, itemNoun: d.itemNoun, categories: d.categories, columns: d.columns }
+}
+
 export function generateItems(wf: SpecWorkflow): Item[] {
+  if (wf.design?.items.length) return wf.design.items.map((it, i) => ({ ...it, id: `${wf.id}_d${i}`, status: 'open' as const }))
   const procText = wf.processes.map((p) => `${p.instructions} ${p.considerations}`).join(' ').toLowerCase()
   const mk = (i: number, x: Omit<Item, 'id' | 'status'>): Item => ({ ...x, id: `${wf.id}_i${i}`, status: 'open' })
   let n = 0
