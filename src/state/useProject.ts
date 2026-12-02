@@ -1,22 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Project } from '../types'
-import { sampleProject } from '../lib/sample'
+import { blankProject } from '../lib/sample'
+import { loadProject, saveProject } from './projects'
 
-const STORAGE_KEY = 'flowbuild.project.v1'
 const MAX_HISTORY = 100
-
-function load(): Project {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) {
-      const p = JSON.parse(raw) as Project
-      if (Array.isArray(p.nodes) && Array.isArray(p.edges)) return p
-    }
-  } catch {
-    /* ignore */
-  }
-  return sampleProject()
-}
 
 /** Removes transient UI state before saving / snapshotting */
 function clean(p: Project): Project {
@@ -50,8 +37,11 @@ export interface ProjectStore {
   savedAt: number | null
 }
 
-export function useProject(): ProjectStore {
-  const [project, setProject] = useState<Project>(load)
+export function useProject(projectId: string, onSaved?: (p: Project) => void): ProjectStore {
+  const [project, setProject] = useState<Project>(() => loadProject(projectId) ?? blankProject())
+  const onSavedRef = useRef(onSaved)
+  onSavedRef.current = onSaved
+  const firstSave = useRef(true)
   const past = useRef<Project[]>([])
   const future = useRef<Project[]>([])
   const [, setHistoryVersion] = useState(0)
@@ -113,18 +103,21 @@ export function useProject(): ProjectStore {
     [pushPast],
   )
 
+  // Flush on unmount (e.g. switching projects before the debounce fires)
+  useEffect(() => () => saveProject(projectId, clean(projectRef.current)), [projectId])
+
   // Autosave (debounced)
   useEffect(() => {
     const t = setTimeout(() => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(clean(project)))
-        setSavedAt(Date.now())
-      } catch {
-        /* storage may be unavailable */
-      }
+      const cleaned = clean(project)
+      saveProject(projectId, cleaned)
+      setSavedAt(Date.now())
+      // Don't bump "last edited" just for opening a project
+      if (firstSave.current) firstSave.current = false
+      else onSavedRef.current?.(cleaned)
     }, 400)
     return () => clearTimeout(t)
-  }, [project])
+  }, [project, projectId])
 
   return {
     project,

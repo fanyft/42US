@@ -21,6 +21,7 @@ interface Props {
   onSettings: () => void
   live: boolean
   compact?: boolean
+  projectsMenu?: React.ReactNode
 }
 
 export default function TopBar(p: Props) {
@@ -35,12 +36,13 @@ export default function TopBar(p: Props) {
   }, [])
 
   return (
-    <header className={`z-20 flex h-14 shrink-0 items-center border-b border-slate-200/80 bg-white ${p.compact ? 'gap-2 px-3' : 'gap-3 px-4'}`}>
+    <header className={`relative z-20 flex h-14 shrink-0 items-center border-b border-slate-200/80 bg-white ${p.compact ? 'gap-2 px-3' : 'gap-3 px-4'}`}>
       <div className="flex items-center gap-2">
         <img src={logoUrl} alt="" className="h-7 w-7" />
         {!p.compact && <span className="text-[15px] font-semibold tracking-tight text-slate-900">Flowbuild</span>}
       </div>
       {!p.compact && <span className="h-6 w-px bg-slate-200" />}
+      {p.projectsMenu}
       <input
         value={p.appName}
         onChange={(e) => p.onRename(e.target.value)}

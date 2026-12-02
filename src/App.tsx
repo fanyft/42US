@@ -5,6 +5,7 @@ import { useIsMobile } from './lib/useIsMobile'
 import type { AppEdge, AppNode, BlockNode, BlockType, HeadingNode, Project } from './types'
 import { isBlock } from './types'
 import { useProject } from './state/useProject'
+import { buildKey, chatKey, readJSON, writeJSON } from './state/projects'
 import { getWorkflows, workflowOf, type Workflow } from './lib/graph'
 import { applyActions, stripMarks } from './lib/applyActions'
 import { blankProject, makeBlockData, sampleProject, NODE_W } from './lib/sample'
@@ -25,18 +26,17 @@ import BuildOverlay from './components/BuildOverlay'
 import PreviewShell from './preview/PreviewShell'
 import { CanvasActionsContext, type CanvasActions } from './components/canvasActions'
 
-const CHAT_KEY = 'flowbuild.chat.v1'
-
-function loadChat(): ChatMessage[] {
-  try {
-    return JSON.parse(localStorage.getItem(CHAT_KEY) ?? '[]')
-  } catch {
-    return []
-  }
+interface AppProps {
+  projectId: string
+  /** The project switcher, rendered in the top bar */
+  projectsMenu: React.ReactNode
+  onSaved: (p: Project) => void
+  /** Open the AI assistant ready for a description (new "Describe it to AI" project) */
+  startWithAI?: boolean
 }
 
-export default function App() {
-  const store = useProject()
+export default function App({ projectId, projectsMenu, onSaved, startWithAI }: AppProps) {
+  const store = useProject(projectId, onSaved)
   const { project } = store
   const rf = useReactFlow<AppNode, AppEdge>()
   const canvasWrap = useRef<HTMLDivElement>(null)
@@ -44,7 +44,7 @@ export default function App() {
   const [view, setView] = useState<'builder' | 'preview'>('builder')
   const [tab, setTab] = useState<'properties' | 'assistant'>('properties')
   const [scope, setScope] = useState<Scope>('app')
-  const [messages, setMessages] = useState<ChatMessage[]>(loadChat)
+  const [messages, setMessages] = useState<ChatMessage[]>(() => readJSON<ChatMessage[]>(chatKey(projectId)) ?? [])
   const [busy, setBusy] = useState(false)
   const [apiKey, setApiKey] = useState(getStoredKey)
   // Hosted on claude.ai: ask Claude through the page's `sample` capability (viewer's own account)
@@ -59,7 +59,7 @@ export default function App() {
   }, [])
   const provider = useMemo(() => (hostedSample ? new HostedClaudeProvider(hostedSample) : createProvider(apiKey)), [apiKey, hostedSample])
   const [preview, setPreview] = useState<{ msgId: string; project: Project } | null>(null)
-  const [built, setBuilt] = useState<AppSpec | null>(null)
+  const [built, setBuilt] = useState<AppSpec | null>(() => readJSON<AppSpec>(buildKey(projectId)))
   const [building, setBuilding] = useState<{ spec: AppSpec; rebuild: boolean } | null>(null)
   const [instrOpen, setInstrOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -68,12 +68,15 @@ export default function App() {
   const [sheet, setSheet] = useState<'none' | 'blocks' | 'panel'>('none')
 
   useEffect(() => {
-    try {
-      localStorage.setItem(CHAT_KEY, JSON.stringify(messages.slice(-60)))
-    } catch {
-      /* ignore */
-    }
-  }, [messages])
+    writeJSON(chatKey(projectId), messages.slice(-60))
+  }, [messages, projectId])
+
+  useEffect(() => {
+    if (!startWithAI) return
+    setTab('assistant')
+    setSheet('panel')
+    setFocusKey((k) => k + 1)
+  }, [startWithAI])
 
   /* ------------------------- derived state ------------------------- */
   const selectedNode = project.nodes.find((n) => n.selected) as BlockNode | HeadingNode | undefined
@@ -307,7 +310,10 @@ export default function App() {
   }
   const onBuilt = useCallback(() => {
     setBuilding((b) => {
-      if (b) setBuilt(b.spec)
+      if (b) {
+        setBuilt(b.spec)
+        writeJSON(buildKey(projectId), b.spec)
+      }
       return null
     })
     setView('preview')
@@ -376,6 +382,7 @@ export default function App() {
           onSettings={() => setSettingsOpen(true)}
           live={provider.live}
           compact={isMobile}
+          projectsMenu={projectsMenu}
         />
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           {isMobile && sheet !== 'none' && <div className="absolute inset-0 z-20 bg-slate-900/25" onClick={() => setSheet('none')} />}
