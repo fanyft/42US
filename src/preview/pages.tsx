@@ -127,7 +127,8 @@ function SourceNote({ wf }: { wf: SpecWorkflow }) {
       <div className="mb-4 flex items-start gap-2 rounded-xl border border-green-200 bg-green-50 px-3.5 py-2.5 text-[12.5px] text-green-900">
         <FileText size={15} className="mt-px shrink-0" />
         <span>
-          <b className="font-semibold">Results from your files</b> ({s.files.join(', ')}). {s.summary}
+          <b className="font-semibold">Results from your files</b> ({s.files.join(', ')}). {s.summary}{s.missing?.length ? ` Not provided: ${s.missing.join(', ')}.` : ''}
+          {s.runNote && <b className="mt-1 block font-semibold text-amber-800">{s.runNote}</b>}
         </span>
       </div>
     )
@@ -158,7 +159,24 @@ export function UploadPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   const next = firstResultPage(wf)
   return (
     <div className="mx-auto max-w-3xl">
-      <PageHeader title={page.name} description={page.description || wf.inputs[0]?.instructions} />
+      <PageHeader title={page.name} description={page.intro || page.description || wf.inputs[0]?.instructions} />
+      {wf.inputs.length > 1 && (
+        <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4">
+          <div className="text-[12.5px] font-semibold text-slate-700">This workflow expects</div>
+          <ul className="mt-1.5 space-y-1 text-[12.5px] text-slate-600">
+            {wf.inputs.map((d) => (
+              <li key={d.id} className="flex gap-2">
+                <FileText size={14} className="mt-0.5 shrink-0 text-slate-400" />
+                <span>
+                  <b className="font-medium text-slate-800">{d.name}</b>
+                  {d.instructions ? ` — ${d.instructions}` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-1.5 text-[11.5px] text-slate-400">Add them all here. Claude works out which file is which when you run.</div>
+        </div>
+      )}
       <div
         onDragOver={(e) => {
           e.preventDefault()
@@ -268,11 +286,11 @@ export function ReviewPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
 
   return (
     <div>
-      <PageHeader title={page.name} description={page.description} actions={<OutputButtons wf={wf} />} />
+      <PageHeader title={page.name} description={page.intro || page.description} actions={<OutputButtons wf={wf} />} />
       <SourceNote wf={wf} />
       {wf.decisions.length > 0 && s.decisionPath && (
         <div className="mb-4 flex items-center gap-2 rounded-xl border border-cyan-200 bg-cyan-50 px-3.5 py-2 text-[12.5px] text-cyan-900">
-          <Sparkles size={14} /> {wf.decisions[0].block.name}: <b>{s.decisionPath}</b>
+          <Sparkles size={14} /> <span>{s.source === 'files' ? s.decisionPath : `${wf.decisions[0].block.name}: ${s.decisionPath} (sample rule)`}</span>
         </div>
       )}
       {s.status !== 'done' ? (
@@ -565,7 +583,7 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
   const max = Math.max(...bars.map((b) => b.value), 1)
   return (
     <div>
-      <PageHeader title={page.name} description={page.description} actions={<OutputButtons wf={wf} />} />
+      <PageHeader title={page.name} description={page.intro || page.description} actions={<OutputButtons wf={wf} />} />
       <SourceNote wf={wf} />
       {s.status !== 'done' ? (
         <EmptyRun wf={wf} />
@@ -698,7 +716,7 @@ export function TablePage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   const s = state[wf.id]
   return (
     <div>
-      <PageHeader title={page.name} description={page.description} actions={<OutputButtons wf={wf} />} />
+      <PageHeader title={page.name} description={page.intro || page.description} actions={<OutputButtons wf={wf} />} />
       <SourceNote wf={wf} />
       {s.status !== 'done' ? <EmptyRun wf={wf} /> : <ItemsTable wf={wf} items={s.items} />}
     </div>
@@ -717,7 +735,7 @@ export function GenericPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) 
     <div>
       <PageHeader
         title={page.name}
-        description={page.description}
+        description={page.intro || page.description}
         actions={
           <>
             {actions.map((a) => (
@@ -730,19 +748,19 @@ export function GenericPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) 
         }
       />
       <SourceNote wf={wf} />
-      {page.block?.fields.displays && (
-        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3">
-          {page.block.fields.displays
-            .split(/[,;]/)
-            .map((d) => d.trim())
-            .filter(Boolean)
-            .slice(0, 6)
-            .map((d, i) => (
-              <div key={d} className="rounded-2xl border border-slate-200 bg-white p-4">
-                <div className="text-[12px] font-medium text-slate-500">{d}</div>
-                <div className="mt-1 text-[20px] font-semibold text-slate-900">{s.status === 'done' ? [s.items.length, s.files.length, 'Complete', '98%'][i % 4] : '—'}</div>
-              </div>
-            ))}
+      {s.status === 'done' && (
+        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+          {[
+            ['Results', s.items.length],
+            ['Open', s.items.filter((i) => i.status === 'open').length],
+            ['Approved', s.items.filter((i) => i.status === 'approved').length],
+            ['Files', s.files.length],
+          ].map(([k, v]) => (
+            <div key={k as string} className="rounded-2xl border border-slate-200 bg-white p-4">
+              <div className="text-[12px] font-medium text-slate-500">{k}</div>
+              <div className="mt-1 text-[20px] font-semibold text-slate-900">{v}</div>
+            </div>
+          ))}
         </div>
       )}
       {s.status !== 'done' ? <EmptyRun wf={wf} /> : <ItemsTable wf={wf} items={s.items} />}

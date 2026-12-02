@@ -1,3 +1,4 @@
+import type { OutputDoc } from '../build/design'
 import { createContext, useContext } from 'react'
 import type { AppSpec, SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
 import type { Item, ItemStatus } from '../build/sampleData'
@@ -18,6 +19,10 @@ export interface WfState {
   docPreview?: { name: string; text: string }
   /** Why the run fell back to sample results, if it did */
   runNote?: string
+  /** Expected documents Claude found missing */
+  missing?: string[]
+  /** Outputs written by Claude, by output block id */
+  docs?: Record<string, OutputDoc>
 }
 
 /** Built-in subject templates only apply when neither Claude's design nor real files drive the results. */
@@ -33,6 +38,7 @@ export interface AppCtx {
   addFiles: (wfId: string, files: (string | File)[]) => void
   removeFile: (wfId: string, name: string) => void
   run: (wfId: string) => void
+  finishRun: (target: Route) => void
   setItemStatus: (wfId: string, itemId: string, status: ItemStatus) => void
   editItem: (wfId: string, itemId: string, patch: Partial<Item>) => void
   generate: (wf: SpecWorkflow, output: SpecBlock) => void

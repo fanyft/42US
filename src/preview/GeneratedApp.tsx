@@ -23,8 +23,8 @@ import { describeChange, type AppSpec, type PageKind, type SpecBlock, type SpecC
 import type { Item } from '../build/sampleData'
 import { readJSON, writeJSON } from '../state/projects'
 import { metaFor, generateItems } from '../build/sampleData'
-import { buildOutput, download } from '../build/files'
-import { analyzeFiles } from '../build/design'
+import { buildFromDoc, buildOutput, download } from '../build/files'
+import { analyzeFiles, generateOutputDoc, type OutputDoc } from '../build/design'
 import { extractText } from '../build/fileText'
 import type { AIProvider } from '../ai/types'
 import { AppContext, firstResultPage, uploadPage, useApp as useAppCtx, type AppCtx, type Route, type WfState } from './state'
@@ -39,7 +39,15 @@ const kindIcon: Record<PageKind, typeof Home> = {
 }
 
 type Modal =
-  | { kind: 'run'; wf: SpecWorkflow; step: number; done: boolean; live: boolean }
+  | {
+      kind: 'run'
+      wf: SpecWorkflow
+      live: boolean
+      phase: 'reading' | 'analyzing' | 'finished'
+      startedAt: number
+      read?: { name: string; chars: number; note?: string }[]
+      outcome?: { source: 'files' | 'sample'; count: number; decisions: string[]; error?: string; note?: string; target: Route }
+    }
   | { kind: 'connect'; tool: string; then: () => void }
   | { kind: 'browse'; wf: SpecWorkflow; connector: SpecBlock; picked: string[] }
   | { kind: 'send'; wf: SpecWorkflow; connector: SpecBlock }
@@ -66,7 +74,10 @@ function reconcile(prev: Record<string, WfState>, spec: AppSpec, changes: SpecCh
     let st = prev[wf.id] ?? freshWf()
     const mine = (changes ?? []).filter((c) => c.workflowId === wf.id)
     const logicChanged = mine.some((c) => c.kind === 'step' || c.kind === 'input' || c.kind === 'decision')
-    if (st.status === 'done' && logicChanged) {
+    if (st.status === 'done' && logicChanged && st.source === 'files') {
+      // Never replace results from the user's files with sample data: keep them and ask for a re-run
+      st = { ...st, runNote: 'The workflow changed since these results were produced. Run it again to apply the changes.' }
+    } else if (st.status === 'done' && logicChanged) {
       // Re-run the changed logic, keeping the reviewer's decisions on findings that still exist
       const byTitle = new Map(st.items.map((i) => [i.title, i]))
       const items = generateItems(wf).map((i) => {
@@ -158,32 +169,20 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
     [connected],
   )
 
-  // Run animation: steps advance on a timer, the last one waits until the results are ready
-  useEffect(() => {
-    if (modal?.kind !== 'run') return
-    const wf = modal.wf
-    const total = wf.processes.length + wf.decisions.length + 1
-    if (modal.step < total - 1) {
-      const t = setTimeout(() => setModal({ ...modal, step: modal.step + 1 }), modal.live ? 1100 : 900)
-      return () => clearTimeout(t)
-    }
-    if (modal.step === total - 1) {
-      if (!modal.done) return
-      const t = setTimeout(() => setModal({ ...modal, step: total }), 500)
-      return () => clearTimeout(t)
-    }
-    const t = setTimeout(() => {
-      setModal(null)
-      const next = firstResultPage(wf)
-      if (next) setRoute({ kind: 'page', pageId: next.id })
-      else if (wf.outputs.length) setRoute({ kind: 'outputs', wfId: wf.id })
-      toast('Processing complete')
-    }, 500)
-    return () => clearTimeout(t)
-  }, [modal, toast])
-
   const stateRef = useRef(state)
   stateRef.current = state
+
+  /** Where to go after a run: the page the chosen decision path leads to, else the first results page. */
+  const routeAfterRun = (wf: SpecWorkflow, chosen: { targetId?: string }[]): Route => {
+    for (const c of chosen) {
+      if (!c.targetId) continue
+      const page = wf.pages.find((p) => p.id === c.targetId || p.block?.id === c.targetId)
+      if (page) return { kind: 'page', pageId: page.id }
+      if (wf.outputs.some((o) => o.id === c.targetId) || wf.pushConnectors.some((o) => o.id === c.targetId)) return { kind: 'outputs', wfId: wf.id }
+    }
+    const next = firstResultPage(wf)
+    return next ? { kind: 'page', pageId: next.id } : wf.outputs.length ? { kind: 'outputs', wfId: wf.id } : { kind: 'home' }
+  }
 
   const runWorkflow = useCallback(
     async (wfId: string) => {
@@ -192,34 +191,74 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       const objs = fileObjs.current.get(wfId) ?? new Map<string, File>()
       const real = names.map((n) => objs.get(n)).filter((f): f is File => !!f)
       const live = !!ai?.json && real.length > 0
-      const total = wf.processes.length + wf.decisions.length + 1
-      patch(wfId, (s) => ({ ...s, status: 'running', generated: {}, files: s.files.length ? s.files : metaFor(wf).fileNames }))
-      setModal({ kind: 'run', wf, step: 0, done: false, live })
-      const minTime = new Promise((r) => setTimeout(r, live ? 1500 : total * 900))
+      const startedAt = Date.now()
+      patch(wfId, (s) => ({ ...s, status: 'running', generated: {}, docs: {}, files: s.files.length ? s.files : metaFor(wf).fileNames }))
+      setModal({ kind: 'run', wf, live, phase: live ? 'reading' : 'finished', startedAt })
 
-      let result: Partial<WfState> & { items: Item[] }
-      if (live) {
-        try {
-          const texts = await Promise.all(real.map(async (f) => ({ name: f.name, ...(await extractText(f)) })))
-          const r = await analyzeFiles(ai!, app ?? { appName: spec.name, appInstructions: '' }, wf, texts)
-          const firstDoc = texts.find((t) => t.text.trim())
-          result = { items: r.items, summary: r.summary, source: 'files', runNote: undefined, docPreview: firstDoc ? { name: firstDoc.name, text: firstDoc.text.slice(0, 12000) } : undefined }
-        } catch (e) {
-          result = { items: generateItems(wf), source: 'sample', docPreview: undefined, summary: undefined, runNote: `Claude couldn’t analyze your files (${(e as Error).message}), so sample results are shown.` }
-        }
-      } else {
+      if (!live) {
+        const items = generateItems(wf)
         const why = !names.length || names.every((n) => metaFor(wf).fileNames.includes(n))
           ? 'These come from the sample files.'
           : !ai?.json
             ? 'Claude isn’t connected in this view, so your files weren’t read.'
             : 'Your files need to be added again after the page reloads.'
-        result = { items: generateItems(wf), source: 'sample', docPreview: undefined, summary: undefined, runNote: `${why} Upload your own files and run again to have them analyzed.` }
+        const decisionPath = decisionPathFor(wf, items)
+        patch(wfId, (s) => ({ ...s, items, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `${why} Upload your own files and run again to have them analyzed.`, decisionPath, missing: undefined }))
+        setModal({
+          kind: 'run', wf, live, phase: 'finished', startedAt,
+          outcome: { source: 'sample', count: items.length, decisions: decisionPath ? [`${wf.decisions[0].block.name}: ${decisionPath} (sample rule, not evaluated by Claude)`] : [], note: why, target: routeAfterRun(wf, []) },
+        })
+        return
       }
-      await minTime
-      patch(wfId, (s) => ({ ...s, ...result, status: 'done', runAt: Date.now(), decisionPath: decisionPathFor(wf, result.items) }))
-      setModal((m) => (m && m.kind === 'run' && m.wf.id === wfId ? { ...m, done: true } : m))
+
+      // 1. Really read the files
+      const texts = await Promise.all(real.map(async (f) => ({ name: f.name, ...(await extractText(f)) })))
+      const read = texts.map((t) => ({ name: t.name, chars: t.text.length, note: t.note }))
+      setModal((m) => (m && m.kind === 'run' && m.wf.id === wfId ? { ...m, phase: 'analyzing', read } : m))
+
+      // 2. Claude carries out the workflow, including its decisions
+      try {
+        const r = await analyzeFiles(ai!, app ?? { appName: spec.name, appInstructions: '' }, wf, texts)
+        const chosen = wf.decisions.map((d) => {
+          const res = r.decisions.find((x) => x.id === d.block.id) ?? (wf.decisions.length === 1 ? r.decisions[0] : undefined)
+          const path = res ? d.paths.find((p) => p.label.toLowerCase() === res.path.toLowerCase()) ?? d.paths.find((p) => res.path.toLowerCase().includes(p.label.toLowerCase())) : undefined
+          return { d, res, path }
+        })
+        const decisionTexts = chosen.map((c) => (c.res ? `${c.d.block.name}: ${c.res.path}${c.path?.target ? ` → ${c.path.target}` : ''}${c.res.reason ? ` (${c.res.reason})` : ''}` : `${c.d.block.name}: not evaluated`))
+        const firstDoc = texts.find((t) => t.text.trim())
+        patch(wfId, (s) => ({
+          ...s,
+          items: r.items,
+          status: 'done',
+          runAt: Date.now(),
+          source: 'files',
+          summary: r.summary,
+          runNote: undefined,
+          missing: r.missing,
+          decisionPath: decisionTexts.length ? decisionTexts.join(' · ') : undefined,
+          docPreview: firstDoc ? { name: firstDoc.name, text: firstDoc.text.slice(0, 12000) } : undefined,
+        }))
+        setModal((m) =>
+          m && m.kind === 'run' && m.wf.id === wfId
+            ? { ...m, phase: 'finished', outcome: { source: 'files', count: r.items.length, decisions: decisionTexts, note: r.missing.length ? `Missing: ${r.missing.join(', ')}` : undefined, target: routeAfterRun(wf, chosen.map((c) => ({ targetId: c.path?.targetId }))) } }
+            : m,
+        )
+      } catch (e) {
+        const items = generateItems(wf)
+        const msg = (e as Error).message
+        patch(wfId, (s) => ({ ...s, items, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `Claude couldn’t analyze your files (${msg}), so sample results are shown.`, decisionPath: decisionPathFor(wf, items) }))
+        setModal((m) => (m && m.kind === 'run' && m.wf.id === wfId ? { ...m, phase: 'finished', outcome: { source: 'sample', count: items.length, decisions: [], error: msg, target: routeAfterRun(wf, []) } } : m))
+      }
     },
     [spec, ai, app, patch],
+  )
+
+  const finishRun = useCallback(
+    (target: Route) => {
+      setModal(null)
+      setRoute(target)
+    },
+    [],
   )
 
   const ctx: AppCtx = useMemo(
@@ -240,27 +279,37 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       },
       removeFile: (wfId, name) => patch(wfId, (s) => ({ ...s, files: s.files.filter((f) => f !== name), status: s.files.length > 1 ? s.status : 'empty' })),
       run: (wfId) => void runWorkflow(wfId),
+      finishRun,
       setItemStatus: (wfId, itemId, status) => patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, status } : i)), generated: {} })),
       editItem: (wfId, itemId, p) => patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, ...p } : i)), generated: {} })),
       generate: (wf, o) => {
         setGenerating((g) => ({ ...g, [o.id]: true }))
-        setTimeout(() => {
+        const st = stateRef.current[wf.id]
+        const done = (doc?: OutputDoc, err?: string) => {
           setGenerating((g) => ({ ...g, [o.id]: false }))
-          patch(wf.id, (s) => ({ ...s, generated: { ...s.generated, [o.id]: Date.now() } }))
-          toast(`${o.name} is ready`)
-        }, 1400)
+          patch(wf.id, (s) => ({ ...s, generated: { ...s.generated, [o.id]: Date.now() }, docs: doc ? { ...(s.docs ?? {}), [o.id]: doc } : s.docs }))
+          toast(err ? `${o.name} made from the results list (Claude couldn’t write it: ${err})` : doc ? `${o.name} written by Claude` : `${o.name} is ready`)
+        }
+        if (ai?.json && st.source === 'files') {
+          generateOutputDoc(ai, app ?? { appName: spec.name, appInstructions: '' }, wf, o, st.items, st.summary)
+            .then((doc) => done(doc))
+            .catch((e: Error) => done(undefined, e.message))
+        } else setTimeout(() => done(), 900)
       },
       downloadOutput: (wf, o) => {
         const s = state[wf.id]
-        const { blob, ext } = buildOutput(o.fields.format, {
-          appName: spec.name,
-          outputName: o.name,
-          description: o.instructions,
-          workflowName: wf.name,
-          files: s.files,
-          items: s.items.filter((i) => i.category !== 'Within threshold'),
-          columns: metaFor(wf).columns,
-        })
+        const doc = s.docs?.[o.id]
+        const { blob, ext } = doc
+          ? buildFromDoc(o.fields.format, doc, spec.name)
+          : buildOutput(o.fields.format, {
+              appName: spec.name,
+              outputName: o.name,
+              description: o.instructions,
+              workflowName: wf.name,
+              files: s.files,
+              items: s.items.filter((i) => i.category !== 'Within threshold'),
+              columns: metaFor(wf).columns,
+            })
         download(blob, `${o.name.replace(/[^\w-]+/g, '_')}.${ext}`).then((r) => {
           if (r === 'unavailable') toast('Downloads aren’t available in this view')
         })
@@ -269,7 +318,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       send: (wf, c) => withConnection(c.fields.tool || c.name, () => setModal({ kind: 'send', wf, connector: c })),
       browse: (wf, c) => withConnection(c.fields.tool || c.name, () => setModal({ kind: 'browse', wf, connector: c, picked: [] })),
     }),
-    [spec, state, route, generating, toast, patch, withConnection, navigate, runWorkflow],
+    [spec, state, route, generating, toast, patch, withConnection, navigate, runWorkflow, finishRun, ai, app],
   )
 
   const currentWf =
@@ -493,41 +542,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
   const [sending, setSending] = useState(false)
 
   if (modal.kind === 'run') {
-    const wf = modal.wf
-    const steps = [
-      { name: `Reading ${ctx.state[wf.id].files.length || metaFor(wf).fileNames.length} file(s)`, detail: modal.live ? 'Extracting the text of your files' : 'Extracting text and tables' },
-      ...wf.processes.map((p) => ({ name: p.name, detail: p.instructions })),
-      ...wf.decisions.map((d) => ({ name: d.block.name, detail: ctx.state[wf.id].decisionPath ?? d.block.instructions })),
-    ]
-    return (
-      <ModalShell w={520}>
-        <div className="px-6 pb-2 pt-5">
-          <div className="text-[16px] font-semibold">Processing</div>
-          <div className="text-[12.5px] text-slate-500">{wf.name}</div>
-        </div>
-        <ol className="space-y-3 px-6 py-4">
-          {steps.map((s, i) => {
-            const st = i < modal.step ? 'done' : i === modal.step ? 'active' : 'todo'
-            return (
-              <li key={i} className="flex gap-3">
-                <span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${st === 'done' ? 'bg-green-500 text-white' : st === 'active' ? 'text-white' : 'bg-slate-100 text-slate-400'}`} style={st === 'active' ? { background: spec.accent } : undefined}>
-                  {st === 'done' ? <Check size={13} strokeWidth={3} /> : st === 'active' ? <Loader2 size={13} className="animate-spin" /> : <span className="text-[11px]">{i + 1}</span>}
-                </span>
-                <div className="min-w-0">
-                  <div className={`text-[13.5px] font-medium ${st === 'todo' ? 'text-slate-400' : 'text-slate-800'}`}>{s.name}</div>
-                  <div className="line-clamp-2 text-[12px] text-slate-500">{s.detail}</div>
-                </div>
-              </li>
-            )
-          })}
-        </ol>
-        {modal.live && !modal.done && modal.step >= steps.length - 1 && (
-          <div className="flex items-center gap-2 border-t border-slate-100 bg-slate-50 px-6 py-3 text-[12.5px] text-slate-600">
-            <Sparkles size={14} className="text-indigo-500" /> Claude is reading your files. This can take up to a minute.
-          </div>
-        )}
-      </ModalShell>
-    )
+    return <RunModal modal={modal} accent={spec.accent} onClose={(t) => ctx.finishRun(t)} />
   }
 
   if (modal.kind === 'connect') {
@@ -539,6 +554,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
           </div>
           <div className="mt-3 text-[16px] font-semibold">Connect {modal.tool}</div>
           <p className="mt-1 text-[13px] leading-relaxed text-slate-500">This is the first time this app uses {modal.tool}. Sign in once and it will be remembered for your team.</p>
+          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-800">Simulated in this preview: no real {modal.tool} connection is made. A deployed version of the app would sign in here.</p>
           <input value={account} onChange={(e) => setAccount(e.target.value)} placeholder="Work email or site address" className="mt-4 w-full rounded-lg border border-slate-200 px-3 py-2 text-[13px] focus:outline-none focus:ring-2" />
         </div>
         <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 bg-slate-50 px-6 py-3">
@@ -574,7 +590,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
       <ModalShell w={540}>
         <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-4">
           <Globe size={17} className="text-amber-600" />
-          <div className="flex-1 text-[15px] font-semibold">{tool} · Shared Documents / Finance</div>
+          <div className="flex-1 text-[15px] font-semibold">{tool} · Shared Documents / Finance <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-800">demo folder</span></div>
           <button onClick={() => setModal(null)} className="rounded p-1 text-slate-400 hover:bg-slate-100">
             <X size={16} />
           </button>
@@ -621,7 +637,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
     <ModalShell w={560}>
       <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-4">
         <Send size={16} className="text-amber-600" />
-        <div className="flex-1 text-[15px] font-semibold">Send via {tool}</div>
+        <div className="flex-1 text-[15px] font-semibold">Send via {tool} <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-800">simulated: nothing is actually sent</span></div>
         <button onClick={() => setModal(null)} className="rounded p-1 text-slate-400 hover:bg-slate-100">
           <X size={16} />
         </button>
@@ -654,7 +670,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
           onClick={() => {
             setSending(true)
             setTimeout(() => {
-              ctx.toast(`Sent via ${tool}`)
+              ctx.toast(`Simulated: would be sent via ${tool}`)
               const wfId = modal.wf.id
               const cid = modal.connector.id
               setModal(null)
@@ -687,5 +703,81 @@ function Field({ label, value }: { label: string; value: string }) {
       <span className="w-14 text-[11.5px] font-medium text-slate-500">{label}</span>
       <input defaultValue={value} className="flex-1 text-[13px] text-slate-800 focus:outline-none" />
     </div>
+  )
+}
+
+type RunModalState = Extract<Modal, { kind: 'run' }>
+
+/** Shows what a run is really doing: reading files, waiting for Claude, and what came back. */
+function RunModal({ modal, accent, onClose }: { modal: RunModalState; accent: string; onClose: (target: Route) => void }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (modal.phase === 'finished') return
+    const t = setInterval(() => setNow(Date.now()), 250)
+    return () => clearInterval(t)
+  }, [modal.phase])
+  const secs = Math.round((now - modal.startedAt) / 1000)
+  const o = modal.outcome
+  const Row = ({ state, title, children }: { state: 'done' | 'active' | 'todo' | 'warn'; title: string; children?: React.ReactNode }) => (
+    <li className="flex gap-3">
+      <span
+        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${state === 'done' ? 'bg-green-500 text-white' : state === 'active' ? 'text-white' : state === 'warn' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-400'}`}
+        style={state === 'active' ? { background: accent } : undefined}
+      >
+        {state === 'done' ? <Check size={13} strokeWidth={3} /> : state === 'active' ? <Loader2 size={13} className="animate-spin" /> : state === 'warn' ? '!' : '·'}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className={`text-[13.5px] font-medium ${state === 'todo' ? 'text-slate-400' : 'text-slate-800'}`}>{title}</div>
+        <div className="text-[12px] leading-relaxed text-slate-500">{children}</div>
+      </div>
+    </li>
+  )
+  return (
+    <ModalShell w={560}>
+      <div className="px-6 pb-1 pt-5">
+        <div className="text-[16px] font-semibold">{modal.phase === 'finished' ? 'Run complete' : 'Running'}</div>
+        <div className="text-[12.5px] text-slate-500">{modal.wf.name}</div>
+      </div>
+      <ol className="max-h-[60vh] space-y-3 overflow-y-auto px-6 py-4">
+        {modal.live ? (
+          <>
+            <Row state={modal.phase === 'reading' ? 'active' : 'done'} title={modal.phase === 'reading' ? 'Reading your files…' : `Read ${modal.read?.length ?? 0} file(s)`}>
+              {modal.read?.map((f) => (
+                <div key={f.name}>
+                  {f.name}: {f.chars ? `${f.chars.toLocaleString()} characters of text` : <span className="text-amber-700">{f.note ?? 'no text'}</span>}
+                </div>
+              ))}
+            </Row>
+            <Row
+              state={modal.phase === 'reading' ? 'todo' : modal.phase === 'analyzing' ? 'active' : o?.error ? 'warn' : 'done'}
+              title={modal.phase === 'analyzing' ? `Claude is carrying out the workflow… ${secs}s` : o?.error ? 'Claude couldn’t analyze the files' : modal.phase === 'finished' ? `Claude carried out the workflow (${secs}s)` : 'Claude carries out the workflow'}
+            >
+              {modal.phase === 'analyzing' && <>Following your blocks: {modal.wf.processes.map((p) => p.name).join(' → ') || 'process steps'}. This usually takes 20 to 90 seconds.</>}
+              {o?.error && <>{o.error}. Sample results are shown instead.</>}
+              {o && !o.error && <>{o.count} result{o.count === 1 ? '' : 's'} found{o.note ? `. ${o.note}` : ''}.</>}
+            </Row>
+            {modal.wf.decisions.length > 0 && (
+              <Row state={modal.phase === 'finished' ? (o?.decisions.length ? 'done' : 'warn') : 'todo'} title="Decisions">
+                {modal.phase === 'finished' && (o?.decisions.length ? o.decisions.map((d) => <div key={d}>{d}</div>) : 'Not evaluated.')}
+              </Row>
+            )}
+          </>
+        ) : (
+          <Row state="warn" title="Sample run: your files were not read">
+            {o?.note} {o?.count} sample result{o?.count === 1 ? '' : 's'} loaded.
+            {o?.decisions.map((d) => (
+              <div key={d}>{d}</div>
+            ))}
+          </Row>
+        )}
+      </ol>
+      {modal.phase === 'finished' && o && (
+        <div className="flex justify-end border-t border-slate-100 bg-slate-50 px-6 py-3">
+          <button onClick={() => onClose(o.target)} className="rounded-lg px-4 py-2 text-[13px] font-semibold text-white hover:brightness-110" style={{ background: accent }}>
+            See results
+          </button>
+        </div>
+      )}
+    </ModalShell>
   )
 }

@@ -45,13 +45,23 @@ export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildF
               <Info size={15} /> Build notes
             </button>
             {info && (
-              <div className="absolute right-0 top-10 z-30 w-80 animate-fade-in rounded-2xl border border-slate-200 bg-white p-4 shadow-pop">
-                <div className="text-[13px] font-semibold text-slate-800">What the AI built</div>
+              <div className="scroll-thin absolute right-0 top-10 z-30 max-h-[70vh] w-[380px] animate-fade-in overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-pop">
+                <div className="text-[13px] font-semibold text-slate-800">{spec.aiBuilt ? 'What Claude built' : 'What was built (templates, no AI)'}</div>
                 <ul className="mt-2 space-y-1.5 text-[12.5px] text-slate-600">
                   {spec.workflows.map((w) => (
                     <li key={w.id}>
                       <b className="font-semibold">{w.name}</b>: {w.pages.map((p) => p.name).join(', ')}
                       {w.outputs.length ? ` → ${w.outputs.map((o) => o.name).join(', ')}` : ''}
+                      {w.design && w.design.understanding.length > 0 && (
+                        <ul className="mt-1 space-y-0.5 text-[12px] text-slate-500">
+                          {w.design.understanding.map((u, i) => (
+                            <li key={i}>• {u}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {w.design && w.design.questions.length > 0 && (
+                        <div className="mt-1 text-[12px] text-amber-700">Unclear: {w.design.questions.join(' ')}</div>
+                      )}
                     </li>
                   ))}
                 </ul>

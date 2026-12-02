@@ -1,3 +1,4 @@
+import type { OutputDoc } from './design'
 import type { Item } from './sampleData'
 
 /** Generates small, real files for the preview's output actions. */
@@ -182,4 +183,56 @@ export async function download(blob: Blob, filename: string): Promise<'saved' | 
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 2000)
   return 'saved'
+}
+
+/* ---------- outputs written by Claude (OutputDoc) ---------- */
+
+
+export function buildFromDoc(format: string, doc: OutputDoc, appName: string): { blob: Blob; ext: string } {
+  const f = (format || 'PDF').toLowerCase()
+  if (f === 'excel' || f === 'csv') {
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const lines: string[] = [esc(doc.title), esc(`${appName} · generated ${new Date().toLocaleString()}`), '']
+    for (const s of doc.sections) {
+      if (s.heading) lines.push(esc(s.heading))
+      s.paragraphs.forEach((p) => lines.push(esc(p)))
+      if (s.table) {
+        lines.push(s.table.columns.map(esc).join(','))
+        s.table.rows.forEach((r) => lines.push(r.map(esc).join(',')))
+      }
+      lines.push('')
+    }
+    return { blob: new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }), ext: 'csv' }
+  }
+  if (f === 'pdf' || f === 'other' || !f) {
+    const lines: { text: string; size?: number; bold?: boolean; color?: [number, number, number]; gap?: number }[] = [
+      { text: doc.title, size: 18, bold: true },
+      { text: `${appName} - generated ${new Date().toLocaleString()}`, size: 9, color: [0.4, 0.45, 0.52], gap: 2 },
+    ]
+    for (const s of doc.sections) {
+      if (s.heading) lines.push({ text: s.heading, size: 12.5, bold: true, gap: 10 })
+      s.paragraphs.forEach((p) => wrap(p, 98).forEach((t) => lines.push({ text: t, size: 10 })))
+      if (s.table) {
+        const widths = s.table.columns.map((c, i) => Math.min(28, Math.max(c.length, ...s.table!.rows.map((r) => (r[i] ?? '').length))))
+        const fmtRow = (r: string[]) => r.map((v, i) => (v ?? '').slice(0, widths[i]).padEnd(widths[i])).join('  ')
+        lines.push({ text: fmtRow(s.table.columns), size: 8.5, bold: true, gap: 4 })
+        s.table.rows.forEach((r) => lines.push({ text: fmtRow(r), size: 8.5 }))
+      }
+    }
+    return { blob: makePdf(lines), ext: 'pdf' }
+  }
+  const e = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${e(doc.title)}</title>
+<style>body{font-family:Calibri,Arial,sans-serif;color:#111827;max-width:820px;margin:40px auto;line-height:1.5}h1{font-size:24px;margin:0}.meta{color:#6b7280;font-size:13px}h2{font-size:17px;margin-top:24px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #e5e7eb;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f3f4f6}</style></head>
+<body><h1>${e(doc.title)}</h1><p class="meta">${e(appName)} · generated ${new Date().toLocaleString()}</p>
+${doc.sections
+  .map(
+    (s) =>
+      `${s.heading ? `<h2>${e(s.heading)}</h2>` : ''}${s.paragraphs.map((p) => `<p>${e(p)}</p>`).join('')}${
+        s.table ? `<table><tr>${s.table.columns.map((c) => `<th>${e(c)}</th>`).join('')}</tr>${s.table.rows.map((r) => `<tr>${r.map((c) => `<td>${e(c)}</td>`).join('')}</tr>`).join('')}</table>` : ''
+      }`,
+  )
+  .join('\n')}
+</body></html>`
+  return { blob: new Blob([html], { type: 'text/html' }), ext: f === 'word' && !import.meta.env.VITE_HOSTED ? 'doc' : 'html' }
 }

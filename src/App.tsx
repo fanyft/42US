@@ -65,7 +65,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     // Builds saved before incremental updates existed
     return b ? { ...b, buildId: b.buildId ?? `b${b.builtAt}`, version: b.version ?? 1 } : null
   })
-  const [building, setBuilding] = useState<{ spec: AppSpec; mode: 'build' | 'update' | 'rebuild'; pending?: boolean; ai?: boolean } | null>(null)
+  const [building, setBuilding] = useState<{ spec: AppSpec; mode: 'build' | 'update' | 'rebuild'; pending?: boolean; ai?: boolean; startedAt?: number; error?: string; designing?: string[] } | null>(null)
   const buildSeq = useRef(0)
   const [instrOpen, setInstrOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -336,17 +336,25 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     }
     const seq = ++buildSeq.current
     const needsAI = !!ai && (!redesign || redesign.size > 0)
-    if (!ai) spec = { ...spec, notes: ['Built without AI: results use built-in templates. Open this page in claude.ai to let Claude design and run the app.', ...spec.notes] }
-    setBuilding({ spec, mode: buildMode, pending: needsAI, ai: needsAI })
+    if (!ai) spec = { ...spec, notes: ['Built without AI: the app uses built-in templates and sample data. Open this page in claude.ai to have Claude design and run it.', ...spec.notes] }
+    const designing = redesign ? [...redesign] : spec.workflows.map((w) => w.id)
+    setBuilding({ spec, mode: buildMode, pending: needsAI, ai: needsAI, startedAt: Date.now(), designing })
     if (!needsAI) return
-    designApp(ai!, clean, spec, redesign)
+    // What the user said to the assistant is part of the brief
+    const chatNotes = messages
+      .filter((m) => m.role === 'user')
+      .slice(-12)
+      .map((m) => m.text.slice(0, 400))
+    designApp(ai!, clean, spec, chatNotes, redesign)
       .then((designed) => {
         if (seq !== buildSeq.current) return
-        setBuilding((b) => (b ? { ...b, spec: { ...designed, notes: ['Designed by Claude from your flowchart and instructions.', ...designed.notes] }, pending: false } : b))
+        const qs = designed.workflows.flatMap((w) => w.design?.questions ?? [])
+        const notes = ['Designed by Claude from your flowchart, connections and instructions.', ...(qs.length ? [`Claude asked: ${qs.join(' ')}`] : [])]
+        setBuilding((b) => (b ? { ...b, spec: { ...designed, notes: [...notes, ...designed.notes] }, pending: false } : b))
       })
       .catch((e: Error) => {
         if (seq !== buildSeq.current) return
-        setBuilding((b) => (b ? { ...b, spec: { ...b.spec, notes: [`Claude couldn’t design the app (${e.message}); built-in templates were used.`, ...b.spec.notes] }, pending: false } : b))
+        setBuilding((b) => (b ? { ...b, spec: { ...b.spec, notes: [`Claude couldn’t design the app (${e.message}); built-in templates were used.`, ...b.spec.notes] }, pending: false, error: e.message } : b))
       })
   }
   const onBuilt = useCallback(() => {
@@ -606,7 +614,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           }
         }}
       />
-      {building && <BuildOverlay spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} />}
+      {building && <BuildOverlay spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} />}
     </div>
   )
 }

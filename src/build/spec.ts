@@ -25,11 +25,13 @@ export interface SpecPage {
   block?: SpecBlock
   synthesized: boolean
   workflowId: string
+  /** Text shown at the top of the page, written by Claude for the end user */
+  intro?: string
 }
 
 export interface SpecDecision {
   block: SpecBlock
-  paths: { label: string; target: string }[]
+  paths: { label: string; target: string; targetId?: string }[]
 }
 
 export interface SpecWorkflow {
@@ -44,6 +46,8 @@ export interface SpecWorkflow {
   pushConnectors: SpecBlock[]
   decisions: SpecDecision[]
   steps: SpecBlock[]
+  /** Connections between this workflow's blocks */
+  links: { source: string; target: string; label?: string }[]
   /** Designed by Claude at build time (absent when built without AI) */
   design?: WorkflowDesign
 }
@@ -51,6 +55,8 @@ export interface SpecWorkflow {
 export interface AppSpec {
   name: string
   purpose: string
+  /** Full app instructions this version was built from */
+  instructions?: string
   audience?: string
   accent: string
   accentSoft: string
@@ -154,7 +160,7 @@ export function compileApp(project: Project, chat: ChatMessage[] = []): AppSpec 
         block: d,
         paths: edges
           .filter((e) => e.source === d.id)
-          .map((e, i) => ({ label: (e.label as string) || (i === 0 ? 'Yes' : 'No'), target: steps.find((s) => s.id === e.target)?.name ?? '' })),
+          .map((e, i) => ({ label: (e.label as string) || (i === 0 ? 'Yes' : 'No'), target: steps.find((s) => s.id === e.target)?.name ?? '', targetId: e.target })),
       }))
     return {
       id: w.id,
@@ -168,6 +174,9 @@ export function compileApp(project: Project, chat: ChatMessage[] = []): AppSpec 
       pushConnectors: connectors.filter(isPush),
       decisions,
       steps,
+      links: edges
+        .filter((e) => steps.some((x) => x.id === e.source) && steps.some((x) => x.id === e.target))
+        .map((e) => ({ source: e.source, target: e.target, label: typeof e.label === 'string' && e.label ? e.label : undefined })),
     }
   })
 
@@ -206,6 +215,7 @@ export function compileApp(project: Project, chat: ChatMessage[] = []): AppSpec 
 
   return {
     name: project.appName || 'Untitled App',
+    instructions: instr,
     purpose: instr ? sentence(instr.split(/(?<=\.)\s/)[0]) : `An application with ${workflows.length} workflow(s).`,
     audience: audienceMatch?.[2]?.trim(),
     accent,
@@ -276,8 +286,8 @@ function kindOf(b: SpecBlock, wf: SpecWorkflow): ChangeKind {
 
 export function diffSpecs(prev: AppSpec, next: AppSpec): SpecChange[] {
   const out: SpecChange[] = []
-  if (prev.name !== next.name || prev.purpose !== next.purpose || prev.accent !== next.accent)
-    out.push({ type: 'changed', kind: 'app', id: 'app', name: 'App name, purpose or style' })
+  if (prev.name !== next.name || (prev.instructions ?? prev.purpose) !== (next.instructions ?? next.purpose) || prev.accent !== next.accent)
+    out.push({ type: 'changed', kind: 'app', id: 'app', name: 'App name or instructions' })
   const prevWf = new Map(prev.workflows.map((w) => [w.id, w]))
   const nextWf = new Map(next.workflows.map((w) => [w.id, w]))
   for (const w of next.workflows) if (!prevWf.has(w.id)) out.push({ type: 'added', kind: 'workflow', id: w.id, name: w.name, workflowId: w.id })
@@ -322,9 +332,16 @@ export function updateApp(prev: AppSpec, project: Project, chat: ChatMessage[] =
   alignWorkflows(prev, next)
   const changes = diffSpecs(prev, next)
   // Keep Claude's design for workflows the update didn't touch
+  // (a change to the app's name or instructions affects every workflow's design)
+  const appChanged = changes.some((c) => c.kind === 'app')
   const touched = new Set(changes.map((c) => c.workflowId).filter(Boolean))
   const prevById = new Map(prev.workflows.map((w) => [w.id, w]))
-  next.workflows = next.workflows.map((w) => (!touched.has(w.id) && prevById.get(w.id)?.design ? { ...w, design: prevById.get(w.id)!.design } : w))
+  next.workflows = next.workflows.map((w) => {
+    const pw = prevById.get(w.id)
+    if (appChanged || touched.has(w.id) || !pw?.design) return w
+    const prevPages = new Map(pw.pages.map((p) => [p.id, p]))
+    return { ...w, design: pw.design, pages: w.pages.map((p) => ({ ...p, kind: prevPages.get(p.id)?.kind ?? p.kind, intro: prevPages.get(p.id)?.intro })) }
+  })
   return { ...next, aiBuilt: prev.aiBuilt, buildId: prev.buildId, version: changes.length ? prev.version + 1 : prev.version, changes }
 }
 
@@ -340,7 +357,7 @@ const KIND_LABEL: Record<ChangeKind, string> = {
 }
 
 export function describeChange(c: SpecChange): string {
-  if (c.kind === 'app') return 'Updated the app name, purpose or style'
+  if (c.kind === 'app') return 'Updated the app name or instructions (every workflow is redesigned)'
   const verb = c.type === 'added' ? 'Added' : c.type === 'removed' ? 'Removed' : 'Updated'
   return `${verb} ${KIND_LABEL[c.kind]} “${c.name}”`
 }
