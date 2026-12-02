@@ -12,6 +12,11 @@ import {
   ListChecks,
   Loader2,
   Menu,
+  Scale,
+  Columns2,
+  ClipboardList,
+  ClipboardCheck,
+  PenLine,
   Paperclip,
   Search,
   Send,
@@ -19,7 +24,7 @@ import {
   Table2,
   X,
 } from 'lucide-react'
-import { describeChange, type AppSpec, type PageKind, type SpecBlock, type SpecChange, type SpecWorkflow } from '../build/spec'
+import { describeChange, type AppSpec, type PageKind, type SpecBlock, type SpecChange, type SpecPage, type SpecWorkflow } from '../build/spec'
 import type { Item } from '../build/sampleData'
 import { readJSON, writeJSON } from '../state/projects'
 import { metaFor, generateItems } from '../build/sampleData'
@@ -27,8 +32,9 @@ import { buildFromDoc, buildOutput, download } from '../build/files'
 import { analyzeFiles, generateOutputDoc, type OutputDoc } from '../build/design'
 import { extractText } from '../build/fileText'
 import type { AIProvider } from '../ai/types'
-import { AppContext, firstResultPage, uploadPage, useApp as useAppCtx, type AppCtx, type Route, type WfState } from './state'
+import { AppContext, firstResultPage, outputsOnPage, uploadPage, useApp as useAppCtx, type AppCtx, type Route, type WfState } from './state'
 import { DashboardPage, GenericPage, OutputsPage, ReviewPage, TablePage, UploadPage } from './pages'
+import { ComposedPage } from './sections'
 
 const kindIcon: Record<PageKind, typeof Home> = {
   upload: CloudUpload,
@@ -36,6 +42,27 @@ const kindIcon: Record<PageKind, typeof Home> = {
   dashboard: LayoutDashboard,
   table: Table2,
   generic: AppWindow,
+  composed: AppWindow,
+}
+
+/** Icon for a page: for Claude's composed pages, from its main section. */
+function pageIcon(p: SpecPage): typeof Home {
+  if (p.kind !== 'composed') return kindIcon[p.kind]
+  const types = (p.sections ?? []).map((s) => s.type)
+  const pick: [string, typeof Home][] = [
+    ['upload', CloudUpload],
+    ['reconciliation', Scale],
+    ['comparison', Columns2],
+    ['records', ClipboardList],
+    ['findings', ListChecks],
+    ['table', Table2],
+    ['chart', LayoutDashboard],
+    ['stats', LayoutDashboard],
+    ['checklist', ClipboardCheck],
+    ['signoff', PenLine],
+    ['outputs', Download],
+  ]
+  return pick.find(([t]) => types.includes(t as never))?.[1] ?? AppWindow
 }
 
 type Modal =
@@ -122,12 +149,15 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
     for (const c of spec.changes ?? []) {
       if (c.type === 'removed') continue
       const label = c.type === 'added' ? 'New' : 'Updated'
-      if (c.kind === 'page') m.set(c.id, label)
+      if (c.kind === 'page') {
+        m.set(c.id, label)
+        spec.workflows.forEach((w) => w.pages.forEach((p) => p.fromBlockIds?.includes(c.id) && m.set(p.id, label)))
+      }
       if ((c.kind === 'output' || c.kind === 'connector') && c.workflowId && !m.has(`out:${c.workflowId}`)) m.set(`out:${c.workflowId}`, label)
       if (c.kind === 'workflow' && c.type === 'added') m.set(`wf:${c.id}`, 'New')
     }
     return m
-  }, [spec.changes, showChanges])
+  }, [spec.changes, spec.workflows, showChanges])
 
   // Persist the running app (debounced), and flush immediately when the preview closes
   const latest = useRef<Saved | null>(null)
@@ -148,6 +178,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
   const [connected, setConnected] = useState<Record<string, boolean>>({})
   const [generating, setGenerating] = useState<Record<string, boolean>>({})
   const [navOpen, setNavOpen] = useState(false)
+  const topNav = spec.theme?.nav === 'top'
   const navigate = useCallback((r: Route) => {
     setRoute(r)
     setNavOpen(false)
@@ -176,9 +207,12 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
   const routeAfterRun = (wf: SpecWorkflow, chosen: { targetId?: string }[]): Route => {
     for (const c of chosen) {
       if (!c.targetId) continue
-      const page = wf.pages.find((p) => p.id === c.targetId || p.block?.id === c.targetId)
+      const page = wf.pages.find((p) => p.id === c.targetId || p.block?.id === c.targetId || p.fromBlockIds?.includes(c.targetId!))
       if (page) return { kind: 'page', pageId: page.id }
-      if (wf.outputs.some((o) => o.id === c.targetId) || wf.pushConnectors.some((o) => o.id === c.targetId)) return { kind: 'outputs', wfId: wf.id }
+      if (wf.outputs.some((o) => o.id === c.targetId) || wf.pushConnectors.some((o) => o.id === c.targetId)) {
+        const host = wf.pages.find((p) => p.sections?.some((x) => x.type === 'outputs'))
+        return host ? { kind: 'page', pageId: host.id } : { kind: 'outputs', wfId: wf.id }
+      }
     }
     const next = firstResultPage(wf)
     return next ? { kind: 'page', pageId: next.id } : wf.outputs.length ? { kind: 'outputs', wfId: wf.id } : { kind: 'home' }
@@ -203,7 +237,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
             ? 'Claude isn’t connected in this view, so your files weren’t read.'
             : 'Your files need to be added again after the page reloads.'
         const decisionPath = decisionPathFor(wf, items)
-        patch(wfId, (s) => ({ ...s, items, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `${why} Upload your own files and run again to have them analyzed.`, decisionPath, missing: undefined }))
+        patch(wfId, (s) => ({ ...s, items, figures: undefined, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `${why} Upload your own files and run again to have them analyzed.`, decisionPath, missing: undefined }))
         setModal({
           kind: 'run', wf, live, phase: 'finished', startedAt,
           outcome: { source: 'sample', count: items.length, decisions: decisionPath ? [`${wf.decisions[0].block.name}: ${decisionPath} (sample rule, not evaluated by Claude)`] : [], note: why, target: routeAfterRun(wf, []) },
@@ -229,6 +263,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
         patch(wfId, (s) => ({
           ...s,
           items: r.items,
+          figures: r.figures,
           status: 'done',
           runAt: Date.now(),
           source: 'files',
@@ -279,6 +314,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       },
       removeFile: (wfId, name) => patch(wfId, (s) => ({ ...s, files: s.files.filter((f) => f !== name), status: s.files.length > 1 ? s.status : 'empty' })),
       run: (wfId) => void runWorkflow(wfId),
+      setUi: (wfId, key, value) => patch(wfId, (s) => ({ ...s, ui: { ...(s.ui ?? {}), [key]: value } })),
       finishRun,
       setItemStatus: (wfId, itemId, status) => patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, status } : i)), generated: {} })),
       editItem: (wfId, itemId, p) => patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, ...p } : i)), generated: {} })),
@@ -336,7 +372,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       <div className="relative flex h-full overflow-hidden bg-[#f7f8fa] text-slate-900">
         {/* Sidebar */}
         {navOpen && <div className="absolute inset-0 z-20 bg-slate-900/25 md:hidden" onClick={() => setNavOpen(false)} />}
-        <aside className={`absolute inset-y-0 left-0 z-30 flex w-[248px] shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 md:static md:w-[232px] md:translate-x-0 ${navOpen ? 'translate-x-0 shadow-pop' : '-translate-x-full'}`}>
+        <aside className={`absolute inset-y-0 left-0 z-30 flex w-[248px] shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 ${topNav ? 'md:hidden' : 'md:static md:w-[232px] md:translate-x-0'} ${navOpen ? 'translate-x-0 shadow-pop' : '-translate-x-full'}`}>
           <div className="flex items-center gap-2.5 px-4 py-4">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg text-[12px] font-bold text-white" style={{ background: spec.accent }}>
               {initials || 'A'}
@@ -354,7 +390,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
                 {w.pages.map((p) => (
                   <NavItem
                     key={p.id}
-                    icon={kindIcon[p.kind]}
+                    icon={pageIcon(p)}
                     label={p.name}
                     active={route.kind === 'page' && route.pageId === p.id}
                     onClick={() => navigate({ kind: 'page', pageId: p.id })}
@@ -364,7 +400,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
                     tag={changeMark.get(p.id)}
                   />
                 ))}
-                {(w.outputs.length > 0 || w.pushConnectors.length > 0) && (
+                {(w.outputs.length > 0 || w.pushConnectors.length > 0) && !outputsOnPage(w) && (
                   <NavItem
                     icon={Download}
                     label="Outputs"
@@ -410,6 +446,33 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
               <Bell size={16} />
             </button>
           </div>
+          {topNav && (
+            <nav className="scroll-thin hidden shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-white px-6 md:flex">
+              <span className="mr-3 flex items-center gap-2 py-2.5">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg text-[11px] font-bold text-white" style={{ background: spec.accent }}>
+                  {initials || 'A'}
+                </span>
+                <span className="whitespace-nowrap text-[13px] font-semibold">{spec.name}</span>
+              </span>
+              {[{ id: 'home', label: 'Home', r: { kind: 'home' } as Route }, ...spec.workflows.flatMap((w) => [
+                ...w.pages.map((p) => ({ id: p.id, label: spec.workflows.length > 1 ? `${p.name}` : p.name, r: { kind: 'page', pageId: p.id } as Route })),
+                ...((w.outputs.length || w.pushConnectors.length) && !outputsOnPage(w) ? [{ id: `out:${w.id}`, label: 'Outputs', r: { kind: 'outputs', wfId: w.id } as Route }] : []),
+              ])].map((t) => {
+                const active = JSON.stringify(t.r) === JSON.stringify(route)
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => navigate(t.r)}
+                    className={`-mb-px whitespace-nowrap border-b-2 px-3 py-3 text-[13px] font-medium transition ${active ? '' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+                    style={active ? { borderColor: spec.accent, color: spec.accent } : undefined}
+                  >
+                    {t.label}
+                    {changeMark.get(t.id) && <span className="ml-1.5 inline-block align-middle"><ChangeTag label={changeMark.get(t.id)!} /></span>}
+                  </button>
+                )
+              })}
+            </nav>
+          )}
           <main className="scroll-thin flex-1 overflow-y-auto px-4 py-5 md:px-8 md:py-7">
             {showChanges && (
               <div className="mb-5 flex animate-fade-in items-start gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3">
@@ -435,6 +498,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
             {currentWf && currentPage?.kind === 'dashboard' && <DashboardPage page={currentPage} wf={currentWf} />}
             {currentWf && currentPage?.kind === 'table' && <TablePage page={currentPage} wf={currentWf} />}
             {currentWf && currentPage?.kind === 'generic' && <GenericPage page={currentPage} wf={currentWf} />}
+            {currentWf && currentPage?.kind === 'composed' && <ComposedPage key={currentPage.id} page={currentPage} wf={currentWf} />}
             {currentWf && route.kind === 'outputs' && <OutputsPage wf={currentWf} />}
           </main>
         </div>

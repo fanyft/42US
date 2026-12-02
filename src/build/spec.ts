@@ -3,10 +3,11 @@ import { isBlock } from '../types'
 import { getWorkflows } from '../lib/graph'
 import { findTool, sentence } from '../ai/text'
 import type { ChatMessage } from '../ai/types'
-import type { WorkflowDesign } from './design'
+import type { AppTheme, WorkflowDesign } from './design'
+import type { Section } from './sections'
 
 export type Domain = 'fs' | 'tb' | 'invoice' | 'contract' | 'bank' | 'generic'
-export type PageKind = 'upload' | 'review' | 'dashboard' | 'table' | 'generic'
+export type PageKind = 'upload' | 'review' | 'dashboard' | 'table' | 'generic' | 'composed'
 
 export interface SpecBlock {
   id: string
@@ -27,6 +28,12 @@ export interface SpecPage {
   workflowId: string
   /** Text shown at the top of the page, written by Claude for the end user */
   intro?: string
+  /** Why Claude added this page */
+  purpose?: string
+  /** UI blocks this page fulfils */
+  fromBlockIds?: string[]
+  /** Sections Claude composed the page from (kind 'composed') */
+  sections?: Section[]
 }
 
 export interface SpecDecision {
@@ -72,6 +79,8 @@ export interface AppSpec {
   changes?: SpecChange[]
   /** True when Claude designed the app's workflows */
   aiBuilt?: boolean
+  /** Look chosen by Claude */
+  theme?: AppTheme
   counts: { workflows: number; pages: number; blocks: number; connections: number; connectors: number }
 }
 
@@ -297,16 +306,15 @@ export function diffSpecs(prev: AppSpec, next: AppSpec): SpecChange[] {
     const pw = prevWf.get(w.id)
     if (!pw) continue
     if (pw.name !== w.name) out.push({ type: 'changed', kind: 'workflow', id: w.id, name: w.name, workflowId: w.id })
-    // pages (incl. synthesized ones)
-    const pp = new Map(pw.pages.map((x) => [x.id, x]))
-    const np = new Map(w.pages.map((x) => [x.id, x]))
-    for (const pg of w.pages) {
-      const old = pp.get(pg.id)
-      if (!old) out.push({ type: 'added', kind: 'page', id: pg.id, name: pg.name, workflowId: w.id })
-      else if (old.name !== pg.name || old.kind !== pg.kind || old.description !== pg.description || JSON.stringify(old.block?.fields) !== JSON.stringify(pg.block?.fields))
-        out.push({ type: 'changed', kind: 'page', id: pg.id, name: pg.name, workflowId: w.id })
+    // UI / Page blocks (compared as blocks: Claude's page plan is derived from them)
+    const pu = new Map(pw.steps.filter((b) => b.type === 'ui').map((b) => [b.id, b]))
+    const nu = new Map(w.steps.filter((b) => b.type === 'ui').map((b) => [b.id, b]))
+    for (const b of nu.values()) {
+      const old = pu.get(b.id)
+      if (!old) out.push({ type: 'added', kind: 'page', id: b.id, name: b.name, workflowId: w.id })
+      else if (blockSig(old) !== blockSig(b)) out.push({ type: 'changed', kind: 'page', id: b.id, name: b.name, workflowId: w.id })
     }
-    for (const pg of pw.pages) if (!np.has(pg.id)) out.push({ type: 'removed', kind: 'page', id: pg.id, name: pg.name, workflowId: w.id })
+    for (const b of pu.values()) if (!nu.has(b.id)) out.push({ type: 'removed', kind: 'page', id: b.id, name: b.name, workflowId: w.id })
     // non-page blocks
     const ps = new Map(pw.steps.filter((b) => b.type !== 'ui').map((b) => [b.id, b]))
     const ns = new Map(w.steps.filter((b) => b.type !== 'ui').map((b) => [b.id, b]))
@@ -339,10 +347,10 @@ export function updateApp(prev: AppSpec, project: Project, chat: ChatMessage[] =
   next.workflows = next.workflows.map((w) => {
     const pw = prevById.get(w.id)
     if (appChanged || touched.has(w.id) || !pw?.design) return w
-    const prevPages = new Map(pw.pages.map((p) => [p.id, p]))
-    return { ...w, design: pw.design, pages: w.pages.map((p) => ({ ...p, kind: prevPages.get(p.id)?.kind ?? p.kind, intro: prevPages.get(p.id)?.intro })) }
+    // untouched: keep Claude's page plan as it was
+    return { ...w, design: pw.design, pages: pw.pages }
   })
-  return { ...next, aiBuilt: prev.aiBuilt, buildId: prev.buildId, version: changes.length ? prev.version + 1 : prev.version, changes }
+  return { ...next, aiBuilt: prev.aiBuilt, theme: prev.theme, ...(prev.theme?.accent ? { accent: prev.accent, accentSoft: prev.accentSoft } : {}), buildId: prev.buildId, version: changes.length ? prev.version + 1 : prev.version, changes }
 }
 
 const KIND_LABEL: Record<ChangeKind, string> = {

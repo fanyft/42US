@@ -1,0 +1,520 @@
+import { useState, type ReactNode } from 'react'
+import { AlertTriangle, Check, CheckCircle2, Circle, FileWarning, MinusCircle, PenLine, Sparkles, XCircle } from 'lucide-react'
+import type { SpecPage, SpecWorkflow } from '../build/spec'
+import type { Section, SectionWidth, ValueRef } from '../build/sections'
+import type { Item } from '../build/sampleData'
+import { metaFor } from '../build/sampleData'
+import { useApp, type WfState } from './state'
+import { Btn, DocumentViewer, ItemsTable, OutputsPage, PageHeader, ReviewPage, SourceNote, StatusBadge, UploadPage } from './pages'
+
+/* ------------------------------ values ------------------------------ */
+
+/** Parses "$1,234.50", "(145.00)", "-3,980" → number */
+export function toNumber(v: unknown): number | null {
+  if (typeof v === 'number') return v
+  if (typeof v !== 'string') return null
+  const t = v.trim()
+  const neg = /^\(.*\)$/.test(t) || /^-/.test(t.replace(/^[^\d(-]*/, ''))
+  const n = parseFloat(t.replace(/[^\d.]/g, ''))
+  if (Number.isNaN(n)) return null
+  return neg ? -n : n
+}
+
+const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+function figuresOf(wf: SpecWorkflow, s: WfState): Record<string, string> {
+  return s.source === 'files' ? (s.figures ?? {}) : { ...(wf.design?.sampleFigures ?? {}), ...(s.figures ?? {}) }
+}
+
+/** Resolves a value: counts and sums from the results, or a figure Claude reported. */
+function resolve(v: ValueRef, wf: SpecWorkflow, s: WfState): { text: string; num: number | null } {
+  const items = s.items.filter((i) => !v.category || i.category === v.category)
+  switch (v.source) {
+    case 'count':
+      return { text: String(items.length), num: items.length }
+    case 'open':
+    case 'approved':
+    case 'dismissed': {
+      const n = items.filter((i) => i.status === v.source).length
+      return { text: String(n), num: n }
+    }
+    case 'files':
+      return { text: String(s.files.length), num: s.files.length }
+    case 'sum': {
+      const n = items.filter((i) => i.status !== 'dismissed').reduce((t, i) => t + Math.abs(toNumber(i.cols?.[v.column ?? '']) ?? 0), 0)
+      return { text: money(n), num: n }
+    }
+    case 'figure': {
+      const raw = figuresOf(wf, s)[v.figure ?? '']
+      if (raw === undefined || raw === '') return { text: '—', num: null }
+      const n = toNumber(raw)
+      return { text: n !== null && /\d/.test(raw) && !/[a-z]{3,}/i.test(raw) ? money(n) : raw, num: n }
+    }
+  }
+}
+
+/* ------------------------------ layout ------------------------------ */
+
+const widthClass: Record<SectionWidth, string> = {
+  full: 'lg:col-span-12',
+  twoThirds: 'lg:col-span-8',
+  half: 'lg:col-span-6',
+  third: 'lg:col-span-4',
+}
+
+const NEEDS_RESULTS = new Set(['stats', 'reconciliation', 'findings', 'table', 'records', 'comparison', 'document', 'chart', 'checklist', 'decision', 'missing'])
+
+/** A page Claude composed from sections. */
+export function ComposedPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
+  const { state, go } = useApp()
+  const s = state[wf.id]
+  const sections = page.sections ?? []
+  const hasResults = sections.some((x) => NEEDS_RESULTS.has(x.type))
+  const uploadPage = wf.pages.find((p) => p.sections?.some((x) => x.type === 'upload'))
+  return (
+    <div>
+      <PageHeader title={page.name} description={page.intro || page.description} />
+      {hasResults && <SourceNote wf={wf} />}
+      <div className="grid grid-cols-12 gap-4">
+        {sections.map((sec, i) => (
+          <div key={i} className={`col-span-12 min-w-0 ${widthClass[sec.width ?? (sec.type === 'stats' || sec.type === 'upload' ? 'full' : 'full')]}`}>
+            {NEEDS_RESULTS.has(sec.type) && s.status !== 'done' ? (
+              <Card title={sec.title ?? defaultTitle(sec)}>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-slate-500">
+                  <span>{s.status === 'running' ? 'Processing…' : 'Appears after the workflow runs.'}</span>
+                  {uploadPage && uploadPage.id !== page.id && s.status !== 'running' && (
+                    <Btn small onClick={() => go({ kind: 'page', pageId: uploadPage.id })}>
+                      Add files and run
+                    </Btn>
+                  )}
+                </div>
+              </Card>
+            ) : (
+              <SectionView sec={sec} wf={wf} sectionKey={`${page.id}#${i}`} />
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function defaultTitle(sec: Section): string {
+  const t: Record<string, string> = {
+    stats: 'Summary',
+    findings: 'Results',
+    table: 'Results',
+    records: 'Records',
+    comparison: 'Comparison',
+    document: 'Document',
+    decision: 'Decision',
+    missing: 'Documents',
+    outputs: 'Outputs',
+    signoff: 'Sign-off',
+  }
+  return t[sec.type] ?? ''
+}
+
+function Card({ title, children, actions }: { title?: string; children: ReactNode; actions?: ReactNode }) {
+  return (
+    <section className="h-full rounded-2xl border border-slate-200 bg-white p-4 md:p-5">
+      {(title || actions) && (
+        <div className="mb-3 flex items-center gap-2">
+          {title && <h2 className="flex-1 text-[14px] font-semibold text-slate-800">{title}</h2>}
+          {actions}
+        </div>
+      )}
+      {children}
+    </section>
+  )
+}
+
+function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; sectionKey: string }) {
+  const app = useApp()
+  const s = app.state[wf.id]
+  const accent = app.spec.accent
+  switch (sec.type) {
+    case 'upload':
+      return <UploadPage wf={wf} bare />
+
+    case 'stats':
+      return (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          {sec.values.map((v, i) => {
+            const r = resolve(v, wf, s)
+            return (
+              <div key={i} className="rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="text-[12px] font-medium text-slate-500">{v.label}</div>
+                <div className="mt-1 truncate text-[22px] font-semibold tracking-tight text-slate-900 tabular-nums">{r.text}</div>
+              </div>
+            )
+          })}
+        </div>
+      )
+
+    case 'reconciliation': {
+      let running: number | null = null
+      const rows = sec.lines.map((l) => {
+        const r = resolve(l, wf, s)
+        let shown = r.num
+        if (l.sign === 'total') shown = running
+        else if (l.sign === 'add') running = (running ?? 0) + Math.abs(r.num ?? 0)
+        else if (l.sign === 'less') running = (running ?? 0) - Math.abs(r.num ?? 0)
+        else running = r.num
+        return { l, r, shown }
+      })
+      const last = rows[rows.length - 1]
+      const balanced = sec.expectZero && last?.l.sign === 'total' && last.shown !== null ? Math.abs(last.shown) < 0.005 : undefined
+      return (
+        <Card
+          title={sec.title}
+          actions={
+            balanced === undefined ? undefined : balanced ? (
+              <span className="flex items-center gap-1 rounded-full bg-green-50 px-2 py-0.5 text-[11.5px] font-semibold text-green-700">
+                <CheckCircle2 size={12} /> Reconciled
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[11.5px] font-semibold text-red-700">
+                <AlertTriangle size={12} /> Unreconciled difference
+              </span>
+            )
+          }
+        >
+          <table className="w-full text-[13px]">
+            <tbody>
+              {rows.map(({ l, r, shown }, i) => {
+                const total = l.sign === 'total'
+                const value = total ? (shown === null ? '—' : money(shown)) : l.sign === 'less' ? (r.num === null ? r.text : `(${money(Math.abs(r.num))})`) : r.text
+                return (
+                  <tr key={i} className={total ? 'border-t border-slate-300 font-semibold' : ''}>
+                    <td className={`py-1.5 pr-3 ${l.sign === 'add' || l.sign === 'less' ? 'pl-4 text-slate-600' : 'text-slate-800'}`}>
+                      {l.sign === 'add' ? 'Add: ' : l.sign === 'less' ? 'Less: ' : ''}
+                      {l.label}
+                    </td>
+                    <td className={`whitespace-nowrap py-1.5 text-right tabular-nums ${total && balanced === false && i === rows.length - 1 ? 'text-red-700' : 'text-slate-900'}`}>{value}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </Card>
+      )
+    }
+
+    case 'findings':
+      return (
+        <Card title={sec.title ?? defaultTitle(sec)}>
+          <ReviewPage wf={wf} bare categories={sec.categories} />
+        </Card>
+      )
+
+    case 'table': {
+      const items = s.items.filter((i) => !sec.categories?.length || sec.categories.includes(i.category))
+      return (
+        <div>
+          {sec.title && <h2 className="mb-2 text-[14px] font-semibold text-slate-800">{sec.title}</h2>}
+          <ItemsTable wf={wf} items={items} columnKeys={sec.columns} />
+        </div>
+      )
+    }
+
+    case 'records':
+      return <RecordsSection wf={wf} title={sec.title} fields={sec.fields} />
+
+    case 'comparison':
+      return (
+        <Card title={sec.title ?? defaultTitle(sec)}>
+          <div className="space-y-2">
+            {s.items.map((it) => (
+              <div key={it.id} className="rounded-xl border border-slate-200 p-3">
+                <div className="flex items-center gap-2">
+                  <span className="flex-1 text-[13px] font-semibold text-slate-800">{it.title}</span>
+                  <StatusBadge status={it.status} />
+                </div>
+                <div className="mt-2 grid gap-2 md:grid-cols-2">
+                  {[
+                    [sec.leftLabel, it.cols?.[sec.leftColumn]],
+                    [sec.rightLabel, it.cols?.[sec.rightColumn]],
+                  ].map(([label, v], j) => (
+                    <div key={j} className={`rounded-lg p-2.5 text-[12.5px] ${j === 0 ? 'bg-slate-50' : 'bg-amber-50/60'}`}>
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</div>
+                      <div className="mt-0.5 whitespace-pre-wrap text-slate-800">{v === undefined || v === '' ? '—' : String(v)}</div>
+                    </div>
+                  ))}
+                </div>
+                <ItemActions it={it} wfId={wf.id} />
+              </div>
+            ))}
+          </div>
+        </Card>
+      )
+
+    case 'document':
+      return (
+        <Card title={sec.title ?? (s.docPreview?.name ?? 'Document')}>
+          <div className="h-[460px] overflow-auto rounded-xl bg-slate-100 p-3">
+            <DocumentViewer wf={wf} items={s.items} onPick={() => {}} dom={s.source === 'files' || wf.design ? 'generic' : wf.domain} doc={s.docPreview} />
+          </div>
+        </Card>
+      )
+
+    case 'chart': {
+      const groups = new Map<string, number>()
+      for (const it of s.items) {
+        if (sec.measure && it.status === 'dismissed') continue
+        const key = sec.groupBy === 'severity' ? it.severity : sec.groupBy === 'status' ? it.status : it.category
+        const add = sec.measure ? Math.abs(toNumber(it.cols?.[sec.measure.column]) ?? 0) : 1
+        groups.set(key, (groups.get(key) ?? 0) + add)
+      }
+      const rows = [...groups.entries()].sort((a, b) => b[1] - a[1])
+      const max = Math.max(...rows.map((r) => r[1]), 1)
+      return (
+        <Card title={sec.title}>
+          <div className="space-y-2.5">
+            {rows.map(([k, v]) => (
+              <div key={k} title={`${k}: ${sec.measure ? money(v) : v}`}>
+                <div className="mb-1 flex justify-between gap-3 text-[12px]">
+                  <span className="truncate text-slate-600">{k}</span>
+                  <span className="shrink-0 tabular-nums text-slate-500">{sec.measure ? money(v) : v}</span>
+                </div>
+                <div className="h-2.5 rounded-full bg-slate-100">
+                  <div className="h-full rounded-full" style={{ width: `${(v / max) * 100}%`, background: accent }} />
+                </div>
+              </div>
+            ))}
+            {!rows.length && <div className="text-[12.5px] text-slate-500">No results.</div>}
+          </div>
+        </Card>
+      )
+    }
+
+    case 'checklist': {
+      const figs = figuresOf(wf, s)
+      return (
+        <Card title={sec.title}>
+          <ul className="space-y-1.5">
+            {sec.entries.map((e, i) => {
+              const v = e.figure ? figs[e.figure] : undefined
+              const t = (v ?? '').toLowerCase()
+              const icon = !v ? (
+                <Circle size={15} className="text-slate-300" />
+              ) : /^(pass|ok|yes|agreed|done|complete)/.test(t) ? (
+                <CheckCircle2 size={15} className="text-green-600" />
+              ) : /^(fail|exception|no\b|not agreed|error)/.test(t) ? (
+                <XCircle size={15} className="text-red-600" />
+              ) : /^n\/?a/.test(t) ? (
+                <MinusCircle size={15} className="text-slate-400" />
+              ) : (
+                <AlertTriangle size={15} className="text-amber-600" />
+              )
+              return (
+                <li key={i} className="flex items-start gap-2.5 text-[13px]">
+                  <span className="mt-0.5 shrink-0">{icon}</span>
+                  <span className="min-w-0 flex-1 text-slate-700">{e.label}</span>
+                  {v && <span className="max-w-[45%] shrink-0 text-right text-[12px] text-slate-500">{v}</span>}
+                </li>
+              )
+            })}
+          </ul>
+        </Card>
+      )
+    }
+
+    case 'decision':
+      return (
+        <Card title={sec.title ?? 'Decision'}>
+          {wf.decisions.length === 0 ? (
+            <div className="text-[12.5px] text-slate-500">This workflow has no decisions.</div>
+          ) : (
+            <div className="flex items-start gap-2 text-[13px] text-slate-700">
+              <Sparkles size={15} className="mt-0.5 shrink-0" style={{ color: accent }} />
+              <span>{s.decisionPath ? (s.source === 'files' ? s.decisionPath : `${wf.decisions[0].block.name}: ${s.decisionPath} (sample rule)`) : 'Not evaluated yet.'}</span>
+            </div>
+          )}
+        </Card>
+      )
+
+    case 'missing':
+      return (
+        <Card title={sec.title ?? 'Documents'}>
+          <ul className="space-y-1.5 text-[13px]">
+            {wf.inputs.map((d) => {
+              const miss = s.missing?.some((m) => m.toLowerCase().includes(d.name.toLowerCase()) || d.name.toLowerCase().includes(m.toLowerCase()))
+              return (
+                <li key={d.id} className="flex items-center gap-2">
+                  {miss ? <FileWarning size={15} className="text-amber-600" /> : <Check size={15} className={s.source === 'files' ? 'text-green-600' : 'text-slate-300'} />}
+                  <span className="flex-1 text-slate-700">{d.name}</span>
+                  <span className="text-[12px] text-slate-500">{miss ? 'Not provided' : s.source === 'files' ? 'Provided' : 'Sample'}</span>
+                </li>
+              )
+            })}
+            {s.missing
+              ?.filter((m) => !wf.inputs.some((d) => m.toLowerCase().includes(d.name.toLowerCase()) || d.name.toLowerCase().includes(m.toLowerCase())))
+              .map((m) => (
+                <li key={m} className="flex items-center gap-2">
+                  <FileWarning size={15} className="text-amber-600" />
+                  <span className="flex-1 text-slate-700">{m}</span>
+                  <span className="text-[12px] text-slate-500">Not provided</span>
+                </li>
+              ))}
+          </ul>
+        </Card>
+      )
+
+    case 'outputs':
+      return (
+        <Card title={sec.title ?? 'Outputs'}>
+          <OutputsPage wf={wf} bare />
+        </Card>
+      )
+
+    case 'signoff':
+      return <SignoffSection wf={wf} title={sec.title} roles={sec.roles} sectionKey={sectionKey} />
+
+    case 'text':
+      return (
+        <Card title={sec.title}>
+          <TextBody body={sec.body} wf={wf} />
+        </Card>
+      )
+  }
+}
+
+function ItemActions({ it, wfId }: { it: Item; wfId: string }) {
+  const { setItemStatus } = useApp()
+  return (
+    <div className="mt-2 flex gap-1.5">
+      {it.status === 'open' ? (
+        <>
+          <Btn small primary onClick={() => setItemStatus(wfId, it.id, 'approved')}>
+            <Check size={13} /> Approve
+          </Btn>
+          <Btn small onClick={() => setItemStatus(wfId, it.id, 'dismissed')}>
+            Dismiss
+          </Btn>
+        </>
+      ) : (
+        <Btn small onClick={() => setItemStatus(wfId, it.id, 'open')}>
+          Undo
+        </Btn>
+      )}
+    </div>
+  )
+}
+
+function RecordsSection({ wf, title, fields }: { wf: SpecWorkflow; title?: string; fields?: string[] }) {
+  const { state, editItem } = useApp()
+  const s = state[wf.id]
+  const cols = metaFor(wf).columns
+  const shown = fields?.length ? cols.filter((c) => fields.includes(c.key)) : cols
+  return (
+    <div>
+      {title && <h2 className="mb-2 text-[14px] font-semibold text-slate-800">{title}</h2>}
+      <div className="grid gap-3 md:grid-cols-2">
+        {s.items.map((it) => (
+          <div key={it.id} className="rounded-2xl border border-slate-200 bg-white p-4">
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-[13.5px] font-semibold text-slate-800">{it.title}</div>
+                <div className="text-[11.5px] text-slate-400">{it.location}</div>
+              </div>
+              <StatusBadge status={it.status} />
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              {shown.map((c) => (
+                <label key={c.key} className="block">
+                  <span className="text-[11px] font-medium text-slate-500">{c.label}</span>
+                  <input
+                    defaultValue={String(it.cols?.[c.key] ?? '')}
+                    onBlur={(e) => e.target.value !== String(it.cols?.[c.key] ?? '') && editItem(wf.id, it.id, { cols: { ...(it.cols ?? {}), [c.key]: e.target.value } })}
+                    className={`mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1.5 text-[12.5px] focus:outline-none focus:ring-2 ${c.align === 'right' ? 'text-right tabular-nums' : ''}`}
+                  />
+                </label>
+              ))}
+            </div>
+            {it.detail && <p className="mt-2 text-[12px] text-slate-500">{it.detail}</p>}
+            <ItemActions it={it} wfId={wf.id} />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function SignoffSection({ wf, title, roles, sectionKey }: { wf: SpecWorkflow; title?: string; roles: string[]; sectionKey: string }) {
+  const { state, setUi } = useApp()
+  const s = state[wf.id]
+  const saved = (s.ui?.[sectionKey] ?? {}) as Record<string, { name: string; at: number }>
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const open = s.items.filter((i) => i.status === 'open').length
+  return (
+    <Card title={title ?? 'Sign-off'}>
+      {open > 0 && <div className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-800">{open} result(s) still open: resolve them before signing off.</div>}
+      <div className="space-y-3">
+        {roles.map((role) => {
+          const done = saved[role]
+          return (
+            <div key={role} className="flex flex-wrap items-center gap-2">
+              <span className="w-28 shrink-0 text-[12.5px] font-medium text-slate-600">{role}</span>
+              {done ? (
+                <>
+                  <span className="flex items-center gap-1.5 text-[13px] text-slate-800">
+                    <PenLine size={14} className="text-green-600" /> {done.name}
+                  </span>
+                  <span className="text-[12px] text-slate-400">{new Date(done.at).toLocaleString()}</span>
+                  <button className="ml-auto text-[12px] text-slate-500 hover:underline" onClick={() => setUi(wf.id, sectionKey, { ...saved, [role]: undefined })}>
+                    Remove
+                  </button>
+                </>
+              ) : (
+                <>
+                  <input
+                    value={drafts[role] ?? ''}
+                    onChange={(e) => setDrafts((d) => ({ ...d, [role]: e.target.value }))}
+                    placeholder="Name"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[13px] focus:outline-none focus:ring-2"
+                  />
+                  <Btn small primary disabled={!drafts[role]?.trim() || s.status !== 'done'} onClick={() => setUi(wf.id, sectionKey, { ...saved, [role]: { name: drafts[role].trim(), at: Date.now() } })}>
+                    Sign
+                  </Btn>
+                </>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </Card>
+  )
+}
+
+/** Claude-written display text: paragraphs, **bold**, "- " bullets, {{figure:key}} and count placeholders. */
+function TextBody({ body, wf }: { body: string; wf: SpecWorkflow }) {
+  const { state } = useApp()
+  const s = state[wf.id]
+  const figs = figuresOf(wf, s)
+  const fill = (t: string) =>
+    t
+      .replace(/\{\{figure:([\w.-]+)\}\}/g, (_, k) => figs[k] ?? '—')
+      .replace(/\{\{count\}\}/g, String(s.items.length))
+      .replace(/\{\{open\}\}/g, String(s.items.filter((i) => i.status === 'open').length))
+      .replace(/\{\{approved\}\}/g, String(s.items.filter((i) => i.status === 'approved').length))
+  const inline = (t: string) =>
+    fill(t)
+      .split(/(\*\*[^*]+\*\*)/g)
+      .map((seg, j) => (seg.startsWith('**') && seg.endsWith('**') ? <strong key={j} className="font-semibold text-slate-900">{seg.slice(2, -2)}</strong> : <span key={j}>{seg}</span>))
+  const lines = body.split('\n')
+  return (
+    <div className="space-y-1.5 text-[13px] leading-relaxed text-slate-600">
+      {lines.map((l, i) =>
+        /^\s*[-•]\s+/.test(l) ? (
+          <div key={i} className="flex gap-2 pl-1">
+            <span className="mt-[8px] h-1 w-1 shrink-0 rounded-full bg-slate-400" />
+            <span>{inline(l.replace(/^\s*[-•]\s+/, ''))}</span>
+          </div>
+        ) : l.trim() ? (
+          <p key={i}>{inline(l)}</p>
+        ) : null,
+      )}
+    </div>
+  )
+}

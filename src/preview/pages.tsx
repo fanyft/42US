@@ -54,7 +54,7 @@ export function Btn({ children, onClick, primary, disabled, small }: { children:
 
 const sevColor = { high: '#dc2626', medium: '#d97706', low: '#64748b' }
 
-function StatusBadge({ status }: { status: Item['status'] }) {
+export function StatusBadge({ status }: { status: Item['status'] }) {
   if (status === 'approved')
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-semibold text-green-700">
@@ -74,7 +74,7 @@ function StatusBadge({ status }: { status: Item['status'] }) {
   )
 }
 
-function EmptyRun({ wf }: { wf: SpecWorkflow }) {
+export function EmptyRun({ wf }: { wf: SpecWorkflow }) {
   const { go, state } = useApp()
   const up = uploadPage(wf)
   const s = state[wf.id]
@@ -117,7 +117,7 @@ export function OutputButtons({ wf }: { wf: SpecWorkflow }) {
 }
 
 /** Says whether results came from the user's files or are sample data. */
-function SourceNote({ wf }: { wf: SpecWorkflow }) {
+export function SourceNote({ wf }: { wf: SpecWorkflow }) {
   const { state, go } = useApp()
   const s = state[wf.id]
   if (s.status !== 'done') return null
@@ -148,7 +148,7 @@ function SourceNote({ wf }: { wf: SpecWorkflow }) {
 
 /* ---------------------------- upload ---------------------------- */
 
-export function UploadPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
+export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkflow; bare?: boolean }) {
   const { state, addFiles, removeFile, run, browse, spec } = useApp()
   const s = state[wf.id]
   const meta = metaFor(wf)
@@ -158,8 +158,8 @@ export function UploadPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   const accepts = wf.design ? meta.accept : /\bpdf\b/i.test(docText) && !/word|excel/i.test(docText) ? 'PDF' : meta.accept
   const next = firstResultPage(wf)
   return (
-    <div className="mx-auto max-w-3xl">
-      <PageHeader title={page.name} description={page.intro || page.description || wf.inputs[0]?.instructions} />
+    <div className={bare ? '' : 'mx-auto max-w-3xl'}>
+      {!bare && page && <PageHeader title={page.name} description={page.intro || page.description || wf.inputs[0]?.instructions} />}
       {wf.inputs.length > 1 && (
         <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4">
           <div className="text-[12.5px] font-semibold text-slate-700">This workflow expects</div>
@@ -266,7 +266,7 @@ function FileIcon({ name }: { name: string }) {
 
 /* ---------------------------- review ---------------------------- */
 
-export function ReviewPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
+export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf: SpecWorkflow; bare?: boolean; categories?: string[] }) {
   const { state, setItemStatus, editItem, spec } = useApp()
   const s = state[wf.id]
   const meta = metaFor(wf)
@@ -275,20 +275,20 @@ export function ReviewPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   const [editing, setEditing] = useState<string | undefined>()
   const [draft, setDraft] = useState('')
   const dom = templateOf(wf, s)
-  const reviewable = s.items.filter((i) => dom !== 'tb' || i.category !== 'Within threshold')
+  const reviewable = s.items.filter((i) => (dom !== 'tb' || i.category !== 'Within threshold') && (!categories?.length || categories.includes(i.category)))
   const shown = reviewable.filter((i) => filter === 'All' || i.category === filter || (filter === 'Open' && i.status === 'open'))
   const counts = {
     open: reviewable.filter((i) => i.status === 'open').length,
     approved: reviewable.filter((i) => i.status === 'approved').length,
     dismissed: reviewable.filter((i) => i.status === 'dismissed').length,
   }
-  const split = dom !== 'tb'
+  const split = dom !== 'tb' && !bare
 
   return (
     <div>
-      <PageHeader title={page.name} description={page.intro || page.description} actions={<OutputButtons wf={wf} />} />
-      <SourceNote wf={wf} />
-      {wf.decisions.length > 0 && s.decisionPath && (
+      {!bare && page && <PageHeader title={page.name} description={page.intro || page.description} actions={<OutputButtons wf={wf} />} />}
+      {!bare && <SourceNote wf={wf} />}
+      {!bare && wf.decisions.length > 0 && s.decisionPath && (
         <div className="mb-4 flex items-center gap-2 rounded-xl border border-cyan-200 bg-cyan-50 px-3.5 py-2 text-[12.5px] text-cyan-900">
           <Sparkles size={14} /> <span>{s.source === 'files' ? s.decisionPath : `${wf.decisions[0].block.name}: ${s.decisionPath} (sample rule)`}</span>
         </div>
@@ -423,7 +423,7 @@ export function ReviewPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   )
 }
 
-function DocumentViewer({ items, activeId, onPick, dom, doc }: { wf: SpecWorkflow; items: Item[]; activeId?: string; onPick: (id: string) => void; dom: string; doc?: { name: string; text: string } }) {
+export function DocumentViewer({ items, activeId, onPick, dom, doc }: { wf: SpecWorkflow; items: Item[]; activeId?: string; onPick: (id: string) => void; dom: string; doc?: { name: string; text: string } }) {
   const mark = (anchor: string) => items.find((i) => i.anchor === anchor && i.status !== 'dismissed')
   const H = ({ anchor, children }: { anchor: string; children: ReactNode }) => {
     const it = mark(anchor)
@@ -629,10 +629,11 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
 
 /* ----------------------------- table ----------------------------- */
 
-export function ItemsTable({ wf, items, compact }: { wf: SpecWorkflow; items: Item[]; compact?: boolean }) {
+export function ItemsTable({ wf, items, compact, columnKeys }: { wf: SpecWorkflow; items: Item[]; compact?: boolean; columnKeys?: string[] }) {
   const { setItemStatus, editItem } = useApp()
   const meta = metaFor(wf)
-  const cols = compact ? meta.columns.slice(0, 3) : meta.columns
+  const picked = columnKeys?.length ? meta.columns.filter((c) => columnKeys.includes(c.key)) : []
+  const cols = picked.length ? picked : compact ? meta.columns.slice(0, 3) : meta.columns
   const [editing, setEditing] = useState<string>()
   const [draft, setDraft] = useState('')
   return (
@@ -770,13 +771,13 @@ export function GenericPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) 
 
 /* ---------------------------- outputs ---------------------------- */
 
-export function OutputsPage({ wf }: { wf: SpecWorkflow }) {
+export function OutputsPage({ wf, bare }: { wf: SpecWorkflow; bare?: boolean }) {
   const { state, generate, downloadOutput, send, generating, spec } = useApp()
   const s = state[wf.id]
   const approved = s.items.filter((i) => i.status === 'approved').length
   return (
-    <div className="mx-auto max-w-3xl">
-      <PageHeader title="Outputs" description={`Files produced by “${wf.name}”.`} />
+    <div className={bare ? '' : 'mx-auto max-w-3xl'}>
+      {!bare && <PageHeader title="Outputs" description={`Files produced by “${wf.name}”.`} />}
       {s.status !== 'done' && <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-[12.5px] text-amber-800">Run the workflow first to generate outputs.</div>}
       <div className="space-y-3">
         {wf.outputs.map((o) => (

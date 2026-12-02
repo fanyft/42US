@@ -18,6 +18,24 @@ interface Props {
   designing?: string[]
 }
 
+const SECTION_NAME: Record<string, string> = {
+  upload: 'file upload & run',
+  stats: 'headline figures',
+  reconciliation: 'reconciliation',
+  findings: 'findings to review',
+  table: 'results table',
+  records: 'editable records',
+  comparison: 'side-by-side comparison',
+  document: 'document view',
+  chart: 'chart',
+  checklist: 'checklist',
+  decision: 'decision outcome',
+  missing: 'document status',
+  outputs: 'outputs',
+  signoff: 'sign-off',
+  text: 'explanation',
+}
+
 const KIND_NAME: Record<string, string> = {
   upload: 'add files',
   review: 'review results',
@@ -51,7 +69,8 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
 
   const seconds = startedAt ? Math.max(0, Math.round(((pending ? now : Date.now()) - startedAt) / 1000)) : 0
   const blocks = spec.counts.blocks
-  const pages = spec.workflows.flatMap((w) => w.pages)
+  const uiBlocks = spec.workflows.flatMap((w) => w.steps.filter((x) => x.type === 'ui'))
+  const docBlocks = spec.workflows.flatMap((w) => w.inputs)
   const outputs = spec.workflows.flatMap((w) => w.outputs)
   const decisions = spec.workflows.flatMap((w) => w.decisions)
   const ch = spec.changes ?? []
@@ -84,7 +103,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
                 <Line>
                   {blocks} blocks · {spec.counts.connections} connections · {spec.workflows.length} workflow{spec.workflows.length === 1 ? '' : 's'} ({spec.workflows.map((w) => w.name).join(', ')})
                 </Line>
-                <Line>Pages: {pages.map((p) => p.name + (p.synthesized ? ' (added so files can be uploaded)' : '')).join(', ') || 'none'}</Line>
+                <Line>Page blocks: {uiBlocks.map((b) => b.name).join(', ') || 'none'} · Document blocks: {docBlocks.map((b) => b.name).join(', ') || 'none'}</Line>
                 {(outputs.length > 0 || decisions.length > 0) && (
                   <Line>
                     {outputs.length > 0 && `Outputs: ${outputs.map((o) => `${o.name} (${o.fields.format || 'PDF'})`).join(', ')}`}
@@ -130,7 +149,20 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
                         <b className="font-semibold text-slate-700">Columns:</b> {w.design!.columns.map((c) => c.label).join(', ')}
                       </div>
                       <div>
-                        <b className="font-semibold text-slate-700">Pages:</b> {w.pages.map((p) => `${p.name} (${KIND_NAME[p.kind] ?? p.kind})`).join(', ')}
+                        <b className="font-semibold text-slate-700">Pages Claude decided on:</b>
+                        <ul className="mt-1 space-y-1">
+                          {w.pages.map((p) => (
+                            <li key={p.id} className="rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200">
+                              <span className="font-semibold text-slate-700">{p.name}</span>
+                              {p.purpose && <span>: {p.purpose}</span>}
+                              {p.sections?.length ? (
+                                <div className="mt-0.5 text-[11.5px] text-slate-400">{p.sections.map((x) => SECTION_NAME[x.type] ?? x.type).join(' · ')}</div>
+                              ) : (
+                                <span className="text-slate-400"> ({KIND_NAME[p.kind] ?? p.kind})</span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
                       </div>
                       <div>
                         <b className="font-semibold text-slate-700">Accepts:</b> {w.design!.accept}

@@ -23,6 +23,10 @@ export interface WfState {
   missing?: string[]
   /** Outputs written by Claude, by output block id */
   docs?: Record<string, OutputDoc>
+  /** Named figures Claude reported on the last run (bank balance, test results…) */
+  figures?: Record<string, string>
+  /** Per-section state such as sign-offs */
+  ui?: Record<string, unknown>
 }
 
 /** Built-in subject templates only apply when neither Claude's design nor real files drive the results. */
@@ -39,6 +43,7 @@ export interface AppCtx {
   removeFile: (wfId: string, name: string) => void
   run: (wfId: string) => void
   finishRun: (target: Route) => void
+  setUi: (wfId: string, key: string, value: unknown) => void
   setItemStatus: (wfId: string, itemId: string, status: ItemStatus) => void
   editItem: (wfId: string, itemId: string, patch: Partial<Item>) => void
   generate: (wf: SpecWorkflow, output: SpecBlock) => void
@@ -53,5 +58,8 @@ export interface AppCtx {
 export const AppContext = createContext<AppCtx | null>(null)
 export const useApp = () => useContext(AppContext)!
 
-export const firstResultPage = (wf: SpecWorkflow): SpecPage | undefined => wf.pages.find((p) => p.kind !== 'upload')
-export const uploadPage = (wf: SpecWorkflow): SpecPage | undefined => wf.pages.find((p) => p.kind === 'upload')
+const isUploadPage = (p: SpecPage) => p.kind === 'upload' || (p.kind === 'composed' && !!p.sections?.some((s) => s.type === 'upload'))
+export const firstResultPage = (wf: SpecWorkflow): SpecPage | undefined => wf.pages.find((p) => !isUploadPage(p))
+export const uploadPage = (wf: SpecWorkflow): SpecPage | undefined => wf.pages.find(isUploadPage)
+/** True when one of Claude's pages already hosts the outputs (so no separate Outputs page is needed). */
+export const outputsOnPage = (wf: SpecWorkflow) => wf.pages.some((p) => p.sections?.some((s) => s.type === 'outputs'))
