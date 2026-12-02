@@ -301,7 +301,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
   const scopeDetail = effectiveScope === 'block' && selectedBlock ? selectedBlock.data.name : effectiveScope === 'workflow' && activeWorkflow ? activeWorkflow.name : project.appName
 
   /* ------------------------- build ------------------------- */
-  const build = (mode: 'update' | 'rebuild' = 'update') => {
+  const build = (mode: 'update' | 'rebuild' = 'update', instructionsOverride?: string) => {
     if (preview) setPreview(null)
     if (!project.nodes.some(isBlock)) {
       setTab('assistant')
@@ -311,7 +311,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       ])
       return
     }
-    const clean = stripMarks(project)
+    const clean = instructionsOverride !== undefined ? { ...stripMarks(project), appInstructions: instructionsOverride } : stripMarks(project)
     const ai = provider.name === 'Claude' && provider.json ? provider : undefined
     let spec: AppSpec
     let buildMode: 'build' | 'update' | 'rebuild'
@@ -348,7 +348,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     designApp(ai!, clean, spec, chatNotes, redesign)
       .then((designed) => {
         if (seq !== buildSeq.current) return
-        const qs = designed.workflows.flatMap((w) => w.design?.questions ?? [])
+        const qs = designed.workflows.flatMap((w) => (w.design?.questions ?? []).map((q) => q.question))
         const notes = ['Designed by Claude from your flowchart, connections and instructions.', ...(qs.length ? [`Claude asked: ${qs.join(' ')}`] : [])]
         setBuilding((b) => (b ? { ...b, spec: { ...designed, notes: [...notes, ...designed.notes] }, pending: false } : b))
       })
@@ -357,6 +357,17 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         setBuilding((b) => (b ? { ...b, spec: { ...b.spec, notes: [`Claude couldn’t design the app (${e.message}); built-in templates were used.`, ...b.spec.notes] }, pending: false, error: e.message } : b))
       })
   }
+  /** Saves the answers to Claude's pre-build questions in the app instructions, then builds again with them. */
+  const answerQuestions = (answers: { question: string; answer: string }[]) => {
+    if (!answers.length || !building) return
+    const head = 'Decisions made before building:'
+    const lines = answers.map((a) => `- ${a.question} → ${a.answer}`).join('\n')
+    const current = project.appInstructions.trim()
+    const next = current.includes(head) ? `${current}\n${lines}` : `${current}${current ? '\n\n' : ''}${head}\n${lines}`
+    store.update((p) => ({ ...p, appInstructions: next }))
+    build(building.mode === 'rebuild' ? 'rebuild' : 'update', next)
+  }
+
   const onBuilt = useCallback(() => {
     setBuilding((b) => {
       if (b) {
@@ -614,7 +625,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           }
         }}
       />
-      {building && <BuildOverlay spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} />}
+      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} />}
     </div>
   )
 }

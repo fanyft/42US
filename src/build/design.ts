@@ -11,7 +11,7 @@ import type { Item } from './sampleData'
  */
 export interface WorkflowDesign {
   understanding: string[]
-  questions: string[]
+  questions: DesignQuestion[]
   itemNoun: string
   accept: string
   sampleFiles: string[]
@@ -23,6 +23,13 @@ export interface WorkflowDesign {
   /** Sample values for the named figures the sections show */
   sampleFigures: Record<string, string>
   summary?: string
+}
+
+export interface DesignQuestion {
+  question: string
+  options: string[]
+  /** index into options of Claude's recommended answer */
+  recommended?: number
 }
 
 export interface PlannedPage {
@@ -92,14 +99,14 @@ ${SECTION_CATALOG}
 
 Also design:
 - "understanding": 3 to 6 short plain-language bullets: what comes in, what each Process step checks or produces (in the user's terms), how each Decision is evaluated and where its paths go, what each Output contains, and how the pages you chose serve the user.
-- "questions": 0 to 3 questions about anything genuinely unclear or contradictory (empty if clear).
+- "questions": only for decisions that would materially change how the app works and that the flowchart and instructions don't settle (0 to 4; usually 0 to 2). For anything minor, make a sensible choice yourself and say so in "understanding" instead of asking. Each question offers 2 to 4 short concrete answers and marks the one you recommend. Questions already answered under "Decisions made before building" in the overall instructions are settled: follow those answers and never ask them again. Even when you ask questions, still design the whole app using your recommended answers.
 - Results ("items") must be exactly what the Process steps say to check, find, extract, compare or calculate, in the user's terminology. 6 to 9 realistic, clearly fictional, internally consistent sample results with a mix of severities and categories.
 - 3 to 6 table "columns" with short camelCase keys; amounts in their own column with "align":"right". Section "columns"/"fields"/"leftColumn"/"rightColumn"/"measure.column" must use these keys.
 - "sampleFigures": a value for every figure key your sections use, consistent with the sample results.
 - "theme" for the whole app: "accent" (a hex colour that suits the subject and any design instructions) and "nav" ("sidebar" or "top").
 
 Reply with only one JSON object:
-{"theme": {"accent": string, "nav": "sidebar"|"top"}, "workflows": [{"id": string, "understanding": string[], "questions": string[], "itemNoun": string (singular), "accept": string (file types accepted), "sampleFiles": string[], "categories": string[], "columns": [{"key": string, "label": string, "align"?: "right"}], "summary": string, "sampleFigures": {string: string}, "pages": [{"id": string (short slug), "name": string, "purpose": string (why this page exists, one sentence), "intro": string (one or two sentences shown to the end user), "fromBlocks": string[] (ids of UI blocks it fulfils), "sections": [Section]}], "items": [${ITEM_SHAPE}]}]}`
+{"theme": {"accent": string, "nav": "sidebar"|"top"}, "workflows": [{"id": string, "understanding": string[], "questions": [{"question": string, "options": string[], "recommended": number (index of the option you recommend)}], "itemNoun": string (singular), "accept": string (file types accepted), "sampleFiles": string[], "categories": string[], "columns": [{"key": string, "label": string, "align"?: "right"}], "summary": string, "sampleFigures": {string: string}, "pages": [{"id": string (short slug), "name": string, "purpose": string (why this page exists, one sentence), "intro": string (one or two sentences shown to the end user), "fromBlocks": string[] (ids of UI blocks it fulfils), "sections": [Section]}], "items": [${ITEM_SHAPE}]}]}`
 }
 
 const str = (v: unknown, d = '') => (typeof v === 'string' ? v : d)
@@ -128,7 +135,17 @@ function cleanDesign(raw: Record<string, unknown> | undefined, w: SpecWorkflow):
     for (const [k, v] of Object.entries(raw.sampleFigures as Record<string, unknown>)) if (v !== null && v !== undefined) sampleFigures[k] = String(v)
   return {
     understanding: strList(raw.understanding, 8),
-    questions: strList(raw.questions, 3),
+    questions: (Array.isArray(raw.questions) ? raw.questions : [])
+      .map((q): DesignQuestion | null => {
+        if (typeof q === 'string') return q.trim() ? { question: q, options: [] } : null
+        if (!q || typeof q !== 'object') return null
+        const o = q as Record<string, unknown>
+        const options = strList(o.options, 4)
+        const rec = typeof o.recommended === 'number' && o.recommended >= 0 && o.recommended < options.length ? o.recommended : undefined
+        return str(o.question) ? { question: str(o.question), options, recommended: rec } : null
+      })
+      .filter((q): q is DesignQuestion => !!q)
+      .slice(0, 4),
     itemNoun: str(raw.itemNoun) || 'result',
     accept: str(raw.accept) || 'common document formats',
     sampleFiles: strList(raw.sampleFiles, 4),

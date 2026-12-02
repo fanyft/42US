@@ -16,6 +16,8 @@ interface Props {
   error?: string
   /** Workflow ids Claude was asked to (re)design */
   designing?: string[]
+  /** Answers to Claude's questions: the app is designed again with them */
+  onAnswer?: (answers: { question: string; answer: string }[]) => void
 }
 
 const SECTION_NAME: Record<string, string> = {
@@ -49,7 +51,7 @@ const KIND_NAME: Record<string, string> = {
  * 1) reading the flowchart (instant, local), 2) the Claude request (live timer,
  * then what Claude understood and designed), 3) opening the preview.
  */
-export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedAt, error, designing }: Props) {
+export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedAt, error, designing, onAnswer }: Props) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!pending) return
@@ -61,6 +63,24 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
   const claudeDone = ai && !pending
   const designed = spec.workflows.filter((w) => w.design && (!designing || designing.includes(w.id)))
   const needsReading = claudeDone && !error && designed.length > 0
+  const questions = claudeDone && !error ? designed.flatMap((w) => w.design!.questions) : []
+  const asking = questions.length > 0 && !!onAnswer
+  const [choice, setChoice] = useState<Record<number, number | 'other'>>({})
+  const [other, setOther] = useState<Record<number, string>>({})
+  const [showPlan, setShowPlan] = useState(false)
+  const answerOf = (i: number) => {
+    const q = questions[i]
+    const c = choice[i] ?? (q.recommended !== undefined ? q.recommended : q.options.length ? 0 : 'other')
+    return c === 'other' ? (other[i] ?? '').trim() : q.options[c]
+  }
+  const allAnswered = questions.every((_, i) => !!answerOf(i))
+  const submit = (useRecommended: boolean) =>
+    onAnswer?.(
+      questions.map((q, i) => ({
+        question: q.question,
+        answer: useRecommended ? (q.options[q.recommended ?? 0] ?? answerOf(i)) : answerOf(i),
+      })).filter((a) => a.answer),
+    )
   useEffect(() => {
     if (pending || needsReading) return
     const t = setTimeout(onDone, error ? 2600 : 700)
@@ -119,7 +139,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
           {ai ? (
             <Step
               state={pending ? 'active' : error ? 'error' : 'done'}
-              title={pending ? `Claude is reading your flowchart and designing the app… ${seconds}s` : error ? 'Claude couldn’t design the app' : `Claude designed the app (${seconds}s)`}
+              title={pending ? `Claude is reading your flowchart and designing the app… ${seconds}s` : error ? 'Claude couldn’t design the app' : asking ? `Claude has ${questions.length === 1 ? 'a question' : 'questions'} before building (${seconds}s)` : `Claude designed the app (${seconds}s)`}
             >
               {pending && (
                 <Line>
@@ -128,8 +148,14 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
                 </Line>
               )}
               {error && <Line tone="error">{error}. The app was built from built-in templates instead; try again with Update App.</Line>}
+              {asking && (
+                <button onClick={() => setShowPlan((v) => !v)} className="mt-1 text-[12.5px] font-medium text-indigo-600 hover:underline">
+                  {showPlan ? 'Hide Claude’s draft plan' : 'Show Claude’s draft plan'}
+                </button>
+              )}
               {claudeDone &&
                 !error &&
+                (!asking || showPlan) &&
                 designed.map((w) => (
                   <div key={w.id} className="mt-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
                     <div className="text-[13px] font-semibold text-slate-800">How Claude understood “{w.name}”</div>
@@ -168,19 +194,6 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
                         <b className="font-semibold text-slate-700">Accepts:</b> {w.design!.accept}
                       </div>
                     </div>
-                    {w.design!.questions.length > 0 && (
-                      <div className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50 p-2.5">
-                        <div className="flex items-center gap-1.5 text-[12px] font-semibold text-amber-800">
-                          <HelpCircle size={13} /> Claude wasn’t sure about
-                        </div>
-                        <ul className="mt-1 space-y-0.5 text-[12px] text-amber-900">
-                          {w.design!.questions.map((q, i) => (
-                            <li key={i}>• {q}</li>
-                          ))}
-                        </ul>
-                        <div className="mt-1 text-[11.5px] text-amber-700">Clarify these in the blocks or app instructions, then click Update App.</div>
-                      </div>
-                    )}
                   </div>
                 ))}
             </Step>
@@ -190,13 +203,65 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, startedA
             </Step>
           )}
 
+          {asking && (
+            <li className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/50 p-4">
+              <div className="flex items-center gap-2 text-[14px] font-semibold text-slate-900">
+                <HelpCircle size={16} className="text-indigo-600" /> Before I build, {questions.length === 1 ? 'one question' : `${questions.length} questions`}
+              </div>
+              <p className="mt-0.5 text-[12.5px] text-slate-500">Your answers are added to the app instructions so you won’t be asked again.</p>
+              <div className="mt-3 space-y-4">
+                {questions.map((q, i) => {
+                  const cur = choice[i] ?? (q.recommended !== undefined ? q.recommended : q.options.length ? 0 : 'other')
+                  return (
+                    <fieldset key={i}>
+                      <legend className="text-[13px] font-medium text-slate-800">{q.question}</legend>
+                      <div className="mt-1.5 space-y-1.5">
+                        {q.options.map((o, j) => (
+                          <label key={j} className={`flex cursor-pointer items-start gap-2.5 rounded-xl border px-3 py-2 text-[12.5px] transition ${cur === j ? 'border-indigo-300 bg-white shadow-sm' : 'border-transparent hover:bg-white/70'}`}>
+                            <input type="radio" name={`q${i}`} checked={cur === j} onChange={() => setChoice((c) => ({ ...c, [i]: j }))} className="mt-0.5 accent-indigo-600" />
+                            <span className="flex-1 text-slate-700">{o}</span>
+                            {q.recommended === j && <span className="shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-700">Recommended</span>}
+                          </label>
+                        ))}
+                        <label className={`flex items-start gap-2.5 rounded-xl border px-3 py-2 text-[12.5px] ${cur === 'other' ? 'border-indigo-300 bg-white shadow-sm' : 'border-transparent'}`}>
+                          <input type="radio" name={`q${i}`} checked={cur === 'other'} onChange={() => setChoice((c) => ({ ...c, [i]: 'other' }))} className="mt-1 accent-indigo-600" />
+                          <input
+                            id={`build-q-${i}-other`}
+                            value={other[i] ?? ''}
+                            onFocus={() => setChoice((c) => ({ ...c, [i]: 'other' }))}
+                            onChange={(e) => setOther((o) => ({ ...o, [i]: e.target.value }))}
+                            placeholder="Something else…"
+                            className="min-w-0 flex-1 bg-transparent text-slate-700 placeholder:text-slate-400 focus:outline-none"
+                          />
+                        </label>
+                      </div>
+                    </fieldset>
+                  )
+                })}
+              </div>
+            </li>
+          )}
+
           {/* 3. Local */}
-          <Step state={pending ? 'todo' : 'done'} title="Prepare the preview">
-            {!pending && <Line>{mode === 'update' ? 'Untouched workflows keep their design, files and review decisions.' : 'Ready.'}</Line>}
+          <Step state={pending ? 'todo' : asking ? 'todo' : 'done'} title="Prepare the preview">
+            {!pending && !asking && <Line>{mode === 'update' ? 'Untouched workflows keep their design, files and review decisions.' : 'Ready.'}</Line>}
           </Step>
         </ol>
 
-        {needsReading && (
+        {needsReading && asking && (
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-6 py-3 md:px-7">
+            <button onClick={onDone} className="mr-auto rounded-xl px-3 py-2 text-[12.5px] font-medium text-slate-500 hover:bg-slate-100" title="Open the app built with Claude's recommended answers, without saving them">
+              Skip for now
+            </button>
+            <button onClick={() => submit(true)} className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[13px] font-medium text-slate-700 hover:bg-slate-50">
+              Use Claude’s recommendations
+            </button>
+            <button disabled={!allAnswered} onClick={() => submit(false)} className="rounded-xl bg-indigo-600 px-4 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50">
+              Build with my answers
+            </button>
+          </div>
+        )}
+        {needsReading && !asking && (
           <div className="flex shrink-0 items-center justify-end gap-3 border-t border-slate-100 bg-slate-50/70 px-6 py-3 md:px-7">
             <span className="text-[12px] text-slate-500">Check Claude understood it right before you run anything.</span>
             <button onClick={onDone} className="rounded-xl bg-indigo-600 px-4 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-indigo-700">

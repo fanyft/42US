@@ -60,7 +60,7 @@ export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildF
                         </ul>
                       )}
                       {w.design && w.design.questions.length > 0 && (
-                        <div className="mt-1 text-[12px] text-amber-700">Unclear: {w.design.questions.join(' ')}</div>
+                        <div className="mt-1 text-[12px] text-amber-700">Unclear: {w.design.questions.map((q) => q.question).join(' ')}</div>
                       )}
                     </li>
                   ))}
