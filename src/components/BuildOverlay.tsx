@@ -33,6 +33,8 @@ interface Props {
   fixes?: string[]
   /** Continue without answering Claude's questions */
   onSkip?: () => void
+  /** What the sample-data pass is doing right now */
+  sampleProgress?: string
 }
 
 const SECTION_NAME: Record<string, string> = {
@@ -66,7 +68,7 @@ const KIND_NAME: Record<string, string> = {
  * 1) reading the flowchart (instant, local), 2) the Claude request (live timer,
  * then what Claude understood and designed), 3) opening the preview.
  */
-export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, designing, onAnswer, noAiReason, stage, stageStartedAt, times, analysis, fixes, onSkip }: Props) {
+export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, designing, onAnswer, noAiReason, stage, stageStartedAt, times, analysis, fixes, onSkip, sampleProgress }: Props) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!pending) return
@@ -273,14 +275,14 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
                 state={st === 'sampling' ? 'active' : st === 'done' && times?.sample !== undefined ? 'done' : st === 'done' && !error && times?.review !== undefined ? 'skipped' : 'todo'}
                 title={st === 'sampling' ? `Claude is creating sample data to run the app… ${live}s` : st === 'done' && times?.sample !== undefined ? `Claude created sample data (${times.sample}s)` : 'Create sample data'}
               >
-                {st === 'sampling' && <Line>Writing realistic input files for each Document block, with issues planted for the app to find.</Line>}
+                {st === 'sampling' && <Line>{sampleProgress ?? 'Working out every document the flowchart needs…'} Each file is written separately, with issues planted for the app to find.</Line>}
                 {st === 'done' &&
                   times?.sample !== undefined &&
                   spec.workflows
                     .filter((w) => w.sampleKit && (!designing || designing.includes(w.id)))
                     .map((w) => (
                       <div key={w.id} className="mt-1 text-[12.5px] leading-relaxed text-slate-500">
-                        <b className="font-medium text-slate-700">{w.name}:</b> {w.sampleKit!.files.map((f) => f.name).join(', ')} · {w.sampleKit!.expected.length} planted issue{w.sampleKit!.expected.length === 1 ? '' : 's'} to find. They’re loaded on the upload page, ready to run.
+                        <b className="font-medium text-slate-700">{w.name}:</b> {w.sampleKit!.files.map((f) => f.name).join(', ')} · {w.sampleKit!.expected.length} planted issue{w.sampleKit!.expected.length === 1 ? '' : 's'} to find. They’re loaded on the upload page, ready to run.{w.sampleKit!.missing?.length ? ` Couldn’t write: ${w.sampleKit!.missing.join(', ')}.` : ''}
                       </div>
                     ))}
                 {st === 'done' && times?.sample === undefined && times?.review !== undefined && !error && <Line>Couldn’t create sample files this time; the app’s built-in sample files are used.</Line>}

@@ -241,23 +241,25 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
     return made
   }
 
-  const [regenerating, setRegenerating] = useState<Record<string, boolean>>({})
+  const [regenerating, setRegenerating] = useState<Record<string, string | undefined>>({})
   const regenerateSamples = useCallback(
     async (wf: SpecWorkflow) => {
       if (!ai?.json) return
-      setRegenerating((r) => ({ ...r, [wf.id]: true }))
+      setRegenerating((r) => ({ ...r, [wf.id]: 'Starting…' }))
       try {
-        const out = await generateSampleInputs(ai, app ?? { appName: spec.name, appInstructions: '' }, { ...spec, workflows: [wf] })
+        const out = await generateSampleInputs(ai, app ?? { appName: spec.name, appInstructions: '' }, { ...spec, workflows: [wf] }, undefined, undefined, (msg) =>
+          setRegenerating((r) => (r[wf.id] ? { ...r, [wf.id]: msg } : r)),
+        )
         const kit = out.workflows[0].sampleKit
         if (kit) {
           const old = kitNames(kitOf(wf, stateRef.current[wf.id]))
           patch(wf.id, (s) => ({ ...s, sampleKit: kit, files: [...s.files.filter((f) => !old.includes(f)), ...kitNames(kit)], status: s.status === 'done' ? 'done' : 'ready' }))
-          toast(`Claude created ${kit.files.length} new sample file(s)`)
+          toast(`Claude created ${kit.files.length} sample file${kit.files.length === 1 ? '' : 's'}${kit.missing?.length ? ` (couldn’t write ${kit.missing.join(', ')})` : ''}`)
         }
       } catch (e) {
         toast(`Couldn’t create sample files: ${(e as Error).message}`)
       } finally {
-        setRegenerating((r) => ({ ...r, [wf.id]: false }))
+        setRegenerating((r) => ({ ...r, [wf.id]: undefined }))
       }
     },
     [ai, app, spec, patch, toast],

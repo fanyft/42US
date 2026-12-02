@@ -482,50 +482,84 @@ export interface SampleKit {
   /** What a correct run should find (the issues Claude planted) */
   expected: { title: string; detail: string }[]
   createdAt: number
+  /** Documents Claude planned but couldn't write */
+  missing?: string[]
 }
 
-type KitResponse = { workflows?: { id?: unknown; files?: unknown; expected?: unknown }[] }
+const cellRows = (v: unknown) => (Array.isArray(v) ? v.filter(Array.isArray).slice(0, 250).map((r) => (r as unknown[]).map((c) => String(c ?? ''))) : [])
+const TABLE_KINDS = new Set(['table', 'spreadsheet', 'sheet', 'excel', 'xlsx', 'csv', 'workbook'])
 
-function cleanKit(raw: { files?: unknown; expected?: unknown } | undefined): SampleKit | undefined {
-  if (!raw || !Array.isArray(raw.files)) return undefined
-  const rows = (v: unknown) => (Array.isArray(v) ? v.filter(Array.isArray).slice(0, 200).map((r) => (r as unknown[]).map((c) => String(c ?? ''))) : [])
-  const files: SampleInput[] = raw.files
-    .filter((f): f is Record<string, unknown> => !!f && typeof f === 'object' && !!str((f as { name?: unknown }).name))
-    .slice(0, 6)
-    .map((f): SampleInput | null => {
-      const name = str(f.name).replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80)
-      const about = str(f.about)
-      if (f.kind === 'table') {
-        const t = (f.table ?? {}) as { sheets?: unknown }
-        const sheets = (Array.isArray(t.sheets) ? t.sheets : [])
-          .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
-          .map((x) => ({ name: str(x.name) || 'Sheet1', columns: strList(x.columns, 20), rows: rows(x.rows) }))
-          .filter((x) => x.columns.length)
-        return sheets.length ? { name, about, kind: 'table', table: { sheets } } : null
-      }
-      const d = (f.document ?? {}) as { title?: unknown; sections?: unknown }
-      const sections = (Array.isArray(d.sections) ? d.sections : [])
-        .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
-        .map((x) => {
-          const t = x.table as { columns?: unknown; rows?: unknown } | undefined
-          const columns = t ? strList(t.columns, 12) : []
-          return { heading: str(x.heading), lines: strList(x.lines, 60), table: columns.length ? { columns, rows: rows(t!.rows) } : undefined }
-        })
-      return sections.length ? { name, about, kind: 'document', document: { title: str(d.title) || name, sections } } : null
+/** Reads one file from Claude's reply, tolerating the usual variations in shape. */
+function cleanSampleFile(f: Record<string, unknown>): SampleInput | null {
+  const name = str(f.name).trim().replace(/[\\/:*?"<>|]+/g, '_').slice(0, 90)
+  if (!name) return null
+  const about = str(f.about)
+  const t = (f.table ?? (Array.isArray(f.sheets) ? { sheets: f.sheets } : undefined)) as Record<string, unknown> | undefined
+  const isTable = TABLE_KINDS.has(str(f.kind).toLowerCase()) || (!!t && !f.document) || /\.(xlsx|xls|csv)$/i.test(name)
+  if (isTable && t) {
+    // {sheets:[...]} or a single sheet given directly as {columns, rows}
+    const rawSheets = Array.isArray(t.sheets) ? t.sheets : [t]
+    const sheets = rawSheets
+      .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+      .map((x, i) => ({ name: (str(x.name) || `Sheet${i + 1}`).slice(0, 31), columns: (Array.isArray(x.columns) ? x.columns.map((c) => String(c ?? '')) : []).slice(0, 30), rows: cellRows(x.rows) }))
+      .filter((x) => x.columns.length)
+    if (sheets.length) return { name, about, kind: 'table', table: { sheets } }
+  }
+  const d = (f.document ?? f) as Record<string, unknown>
+  let sections = (Array.isArray(d.sections) ? d.sections : [])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+    .map((x) => {
+      const tt = x.table as { columns?: unknown; rows?: unknown } | undefined
+      const columns = tt && Array.isArray(tt.columns) ? tt.columns.map((c) => String(c ?? '')).slice(0, 14) : []
+      const lines = Array.isArray(x.lines) ? strList(x.lines, 120) : str(x.text) ? str(x.text).split('\n').filter((l) => l.trim()) : []
+      return { heading: str(x.heading), lines, table: columns.length ? { columns, rows: cellRows(tt!.rows) } : undefined }
     })
-    .filter((x): x is SampleInput => !!x)
-  if (!files.length) return undefined
-  const expected = (Array.isArray(raw.expected) ? raw.expected : [])
+    .filter((x) => x.heading || x.lines.length || x.table)
+  if (!sections.length && (Array.isArray(d.lines) || str(d.text))) {
+    sections = [{ heading: '', lines: Array.isArray(d.lines) ? strList(d.lines, 150) : str(d.text).split('\n').filter((l) => l.trim()), table: undefined }]
+  }
+  return sections.length ? { name, about, kind: 'document', document: { title: str(d.title) || name.replace(/\.[^.]+$/, ''), sections } } : null
+}
+
+interface PlannedFile {
+  name: string
+  kind: string
+  forBlock: string
+  about: string
+  contents: string
+}
+interface KitPlan {
+  workflows?: { id?: unknown; scenario?: unknown; files?: unknown; expected?: unknown }[]
+}
+
+const cleanExpected = (v: unknown) =>
+  (Array.isArray(v) ? v : [])
     .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object')
     .map((e) => ({ title: str(e.title), detail: str(e.detail) }))
     .filter((e) => e.title)
     .slice(0, 15)
-  return { files, expected, createdAt: Date.now() }
+
+/** Runs tasks a few at a time. */
+async function pool<T>(items: T[], limit: number, fn: (x: T, i: number) => Promise<void>) {
+  let next = 0
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++
+        await fn(items[i], i)
+      }
+    }),
+  )
 }
 
 /**
- * Pass 4: Claude creates realistic sample input files for every Document block,
- * with issues planted for the Process steps to catch, and an answer key.
+ * Pass 4: Claude creates realistic sample input files for everything the workflow
+ * needs uploaded, with issues planted for the Process steps to catch, and an answer key.
+ *
+ * Step 1 (deep): Claude reads the whole workflow and plans every distinct document
+ * a user would upload, the shared facts that keep them consistent, and the planted
+ * issues. Step 2: each planned file is written in its own request (so no file is
+ * dropped to fit one reply), a few at a time. Step 3: any file that failed is retried once.
  */
 export async function generateSampleInputs(
   ai: AIProvider,
@@ -533,15 +567,19 @@ export async function generateSampleInputs(
   spec: AppSpec,
   analysis?: FlowAnalysis,
   onlyIds?: Set<string>,
+  onProgress?: (msg: string) => void,
 ): Promise<AppSpec> {
   if (!ai.json) return spec
+  const json = ai.json.bind(ai)
   const targets = spec.workflows.filter((w) => (!onlyIds || onlyIds.has(w.id)) && (w.inputs.length || w.pullConnectors.length || w.processes.length))
   if (!targets.length) return spec
-  const prompt = `Create realistic sample input files so the user can test the application below end to end. These files will be uploaded into the app and processed exactly like real documents.
+
+  onProgress?.('Working out every document the flowchart needs…')
+  const planPrompt = `You are preparing realistic test data for the application below so the user can run it end to end. First, plan the complete set of input files a real user would have to upload for each workflow to run fully. Do not write the files yet.
 
 Application: ${app.appName}
 Overall instructions: ${app.appInstructions || '(none)'}
-
+${(app.templates ?? []).length ? `\nTemplates the user attached (they show the procedures and what evidence is needed):\n${(app.templates ?? []).map((t) => `----- ${t.name} -----\n${t.text.slice(0, 6000)}`).join('\n')}\n` : ''}
 ${targets
   .map(
     (w) => `=== Workflow id "${w.id}": "${w.name}" ===
@@ -549,27 +587,108 @@ ${workflowBrief(w)}
 ${w.design ? `Results the app reports: ${w.design.itemNoun}s in categories ${w.design.categories.join(', ')}; columns ${w.design.columns.map((c) => c.label).join(', ')}` : ''}`,
   )
   .join('\n\n')}
-${analysis ? `\nYour analysis of what each step does:\n${JSON.stringify({ workflows: analysis.workflows.filter((a) => targets.some((w) => w.id === a.id)) }, null, 1).slice(0, 20000)}\n` : ''}
-For each workflow:
-- Create one file per Document block (and per pull connector's data), 1 to 4 files in total, with the file names and formats a real user would upload (for example a bank statement PDF and a general-ledger Excel export). Use "kind":"table" for spreadsheets/CSV exports (one or more sheets) and "kind":"document" for statements, contracts, letters or reports (rendered as PDF).
-- Make the data realistic, clearly fictional (made-up company, bank and people names), and internally consistent across files: balances, totals and running balances must add up, dates fall in one period, references match between files.
-- Deliberately plant 3 to 6 issues that the workflow's Process steps should catch (for example amounts that don't match between files, missing items, duplicates, calculation errors, items above a threshold), plus enough clean data that most things check out. If the app instructions say it must cope with missing documents, still provide all documents.
-- "expected": the answer key, one entry per planted issue: a short title and a detail with the exact amounts, dates and file locations, so the user can check the app finds them.
-- Keep it compact: at most 60 rows per sheet and about 60 lines per document.
+${analysis ? `\nAnalysis of what each step does:\n${JSON.stringify({ workflows: analysis.workflows.filter((a) => targets.some((w) => w.id === a.id)) }, null, 1).slice(0, 20000)}\n` : ''}
+How to find every required document:
+- Read every Document block's name, instructions, example and notes. A single Document block often describes SEVERAL documents (for example "bank statements, bank confirmations and the general ledger", or "statements for each account"). Each distinct document is its own file.
+- Also read the Process, Decision and Output blocks: any document they compare against, tie out to, check for, or say may be missing (for example "agree to the bank confirmation", "compare to the prior-year workpaper", "check the reconciliation is signed") must be provided too. Pull connectors' data is a file as well.
+- When several of the same kind are implied (several bank accounts, several months, several vendors), create one file for each, enough to exercise the steps (usually 2 or 3).
+- Never merge different documents into one file. Typically 3 to 8 files per workflow, up to 10.
+
+For each file give: "name" (a realistic file name with extension: .pdf for statements, letters, contracts, confirmations and reports; .xlsx or .csv for ledgers, listings, exports and workpapers), "kind" ("document" or "table"), "forBlock" (the Document block id it satisfies), "about" (a few words), and "contents": a precise brief for whoever writes the file, with the exact figures it must contain (opening and closing balances, totals, key transactions with dates, amounts and references) and which planted issue(s) appear in it, so every file agrees with the others.
+
+Also give for each workflow:
+- "scenario": the shared facts every file must use: a made-up company, banks or counterparties, account numbers (masked), the period, people, and the key balances.
+- 3 to 6 planted issues for the Process steps to catch (amounts that don't agree between files, missing or duplicate items, calculation errors, items over a threshold, stale or unsigned documents), with enough clean data that most things check out. If the app must cope with missing documents, still plan every document.
+- "expected": the answer key, one entry per planted issue: a short title and a detail naming the exact amounts, dates and files.
+All names must be clearly fictional.
 
 Reply with only one JSON object:
-{"workflows": [{"id": string, "files": [{"name": string (with extension: .pdf for documents, .xlsx or .csv for tables), "about": string, "kind": "table"|"document", "table"?: {"sheets": [{"name": string, "columns": string[], "rows": string[][]}]}, "document"?: {"title": string, "sections": [{"heading": string, "lines": string[], "table"?: {"columns": string[], "rows": string[][]}}]}}], "expected": [{"title": string, "detail": string}]}]}`
-  const res = await ai.json<KitResponse>(prompt)
-  const list = Array.isArray(res?.workflows) ? res.workflows : []
+{"workflows": [{"id": string, "scenario": string, "files": [{"name": string, "kind": "document"|"table", "forBlock": string, "about": string, "contents": string}], "expected": [{"title": string, "detail": string}]}]}`
+  const plan = await json<KitPlan>(planPrompt, { depth: 'deep' })
+  const planned = (Array.isArray(plan?.workflows) ? plan.workflows : []).filter((x) => !!x && typeof x === 'object')
+
+  type Job = { wf: SpecWorkflow; scenario: string; files: PlannedFile[]; file: PlannedFile }
+  const jobs: Job[] = []
+  const perWf = new Map<string, { scenario: string; files: PlannedFile[]; expected: { title: string; detail: string }[] }>()
+  targets.forEach((w, i) => {
+    const raw = planned.find((x) => x.id === w.id) ?? (targets.length === 1 ? planned[0] : planned[i])
+    if (!raw) return
+    const files: PlannedFile[] = (Array.isArray(raw.files) ? raw.files : [])
+      .filter((f): f is Record<string, unknown> => !!f && typeof f === 'object' && !!str((f as { name?: unknown }).name))
+      .slice(0, 10)
+      .map((f) => ({ name: str(f.name), kind: TABLE_KINDS.has(str(f.kind).toLowerCase()) || /\.(xlsx|xls|csv)$/i.test(str(f.name)) ? 'table' : 'document', forBlock: str(f.forBlock), about: str(f.about), contents: str(f.contents) }))
+    if (!files.length) return
+    const scenario = str(raw.scenario)
+    perWf.set(w.id, { scenario, files, expected: cleanExpected(raw.expected) })
+    for (const file of files) jobs.push({ wf: w, scenario, files, file })
+  })
+  if (!jobs.length) throw new Error('Claude’s sample-file plan came back empty')
+
+  const writePrompt = (j: Job) => `Write one realistic sample input file for testing the application "${app.appName}" (workflow "${j.wf.name}"). It will be uploaded into the app and read exactly like a real document.
+
+Shared facts every file in this set uses:
+${j.scenario || '(see the brief)'}
+
+The full set of files (so references and figures match between them):
+${j.files.map((f) => `- ${f.name} (${f.kind}): ${f.about}`).join('\n')}
+
+Write this file: ${j.file.name}
+Kind: ${j.file.kind === 'table' ? 'a spreadsheet / data export' : 'a document (rendered as PDF)'}
+Brief: ${j.file.contents || j.file.about}
+
+Rules:
+- Include every figure, item and planted issue in the brief exactly as stated; fill in the rest with realistic, internally consistent detail (running balances and totals must add up, dates fall in the period).
+- Make it look like the real thing: headers, account details, column headings, totals, signatures or notes where a real one would have them. Clearly fictional names only.
+- At most 80 rows per sheet and about 80 lines per document.
+
+Reply with only one JSON object:
+${j.file.kind === 'table'
+  ? `{"name": "${j.file.name}", "about": string, "kind": "table", "table": {"sheets": [{"name": string, "columns": string[], "rows": string[][]}]}}`
+  : `{"name": "${j.file.name}", "about": string, "kind": "document", "document": {"title": string, "sections": [{"heading": string, "lines": string[], "table"?: {"columns": string[], "rows": string[][]}}]}}`}`
+
+  const written = new Map<Job, SampleInput>()
+  let done = 0
+  const total = jobs.length
+  onProgress?.(`Writing ${total} file${total === 1 ? '' : 's'}: ${jobs.map((j) => j.file.name).join(', ')}`)
+  const attempt = async (j: Job) => {
+    try {
+      const raw = await json<Record<string, unknown>>(writePrompt(j))
+      const file = raw && typeof raw === 'object' ? cleanSampleFile({ ...raw, name: str(raw.name) || j.file.name, kind: raw.kind ?? j.file.kind, about: str(raw.about) || j.file.about }) : null
+      if (file) {
+        written.set(j, file)
+        done++
+        onProgress?.(`Written ${done} of ${total} files (latest: ${file.name})`)
+      }
+    } catch {
+      /* retried below */
+    }
+  }
+  await pool(jobs, 3, attempt)
+  const failed = jobs.filter((j) => !written.has(j))
+  if (failed.length) {
+    onProgress?.(`Retrying ${failed.map((j) => j.file.name).join(', ')}…`)
+    await pool(failed, 3, attempt)
+  }
+
   let made = 0
   const workflows = spec.workflows.map((w) => {
-    if (!targets.includes(w)) return w
-    const raw = list.find((x) => x?.id === w.id) ?? (targets.length === 1 ? list[0] : list[targets.indexOf(w)])
-    const kit = cleanKit(raw as { files?: unknown; expected?: unknown })
-    if (!kit) return w
+    const p = perWf.get(w.id)
+    if (!p) return w
+    const mine = jobs.filter((j) => j.wf === w)
+    const files = mine.map((j) => written.get(j)).filter((f): f is SampleInput => !!f)
+    if (!files.length) return w
+    // keep names unique
+    const seen = new Set<string>()
+    for (const f of files) {
+      let n = f.name
+      for (let k = 2; seen.has(n.toLowerCase()); k++) n = f.name.replace(/(\.[^.]+)?$/, ` (${k})$1`)
+      f.name = n
+      seen.add(n.toLowerCase())
+    }
+    const missing = mine.filter((j) => !written.has(j)).map((j) => j.file.name)
     made++
-    return { ...w, sampleKit: kit }
+    return { ...w, sampleKit: { files, expected: p.expected, createdAt: Date.now(), missing: missing.length ? missing : undefined } }
   })
-  if (!made) throw new Error('Claude’s sample files came back empty')
+  if (!made) throw new Error('Claude couldn’t write the sample files')
   return { ...spec, workflows }
 }

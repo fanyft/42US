@@ -60,7 +60,8 @@ export interface AppCtx {
   addKitFiles: (wf: SpecWorkflow) => void
   downloadSample: (wf: SpecWorkflow, name: string) => void
   regenerateSamples: (wf: SpecWorkflow) => void
-  regenerating: Record<string, boolean>
+  /** Progress of Claude writing sample files, by workflow id (absent when idle) */
+  regenerating: Record<string, string | undefined>
   canGenerate: boolean
 }
 

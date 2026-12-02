@@ -202,7 +202,7 @@ export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkfl
             <Sparkles size={15} className="text-violet-600" />
             <span className="flex-1 text-[13px] font-semibold text-slate-800">Sample files created by Claude</span>
             {canGenerate && (
-              <Btn small disabled={regenerating[wf.id]} onClick={() => regenerateSamples(wf)}>
+              <Btn small disabled={!!regenerating[wf.id]} onClick={() => regenerateSamples(wf)}>
                 {regenerating[wf.id] ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} New sample files
               </Btn>
             )}
@@ -222,6 +222,8 @@ export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkfl
               </li>
             ))}
           </ul>
+          {kit.missing?.length ? <p className="mt-2 text-[12px] text-amber-700">Claude couldn’t write {kit.missing.join(', ')}. Click New sample files to try again.</p> : null}
+          {regenerating[wf.id] && <p className="mt-2 text-[12px] text-violet-700">Claude: {regenerating[wf.id]}</p>}
           {kitFiles.some((f) => !s.files.includes(f.name)) && (
             <button onClick={() => addKitFiles(wf)} className="mt-2 text-[12px] font-medium text-violet-700 hover:underline">
               Add them to this run
@@ -233,9 +235,10 @@ export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkfl
           <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-dashed border-violet-300 px-4 py-3 text-[12.5px] text-slate-600">
             <Sparkles size={14} className="text-violet-600" />
             <span className="flex-1">No documents to hand? Claude can create realistic sample files for this workflow, with issues planted to find.</span>
-            <Btn small disabled={regenerating[wf.id]} onClick={() => regenerateSamples(wf)}>
+            <Btn small disabled={!!regenerating[wf.id]} onClick={() => regenerateSamples(wf)}>
               {regenerating[wf.id] ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} Create sample files
             </Btn>
+            {regenerating[wf.id] && <div className="w-full text-[12px] text-violet-700">Claude: {regenerating[wf.id]}</div>}
           </div>
         )
       )}

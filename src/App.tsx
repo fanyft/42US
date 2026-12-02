@@ -87,6 +87,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     noAiReason?: string
     stage?: 'analyzing' | 'questions' | 'designing' | 'reviewing' | 'sampling' | 'done'
     stageStartedAt?: number
+    /** What the sample-data pass is doing right now */
+    sampleProgress?: string
     times?: { analyze?: number; design?: number; review?: number; sample?: number }
     analysis?: FlowAnalysis
     fixes?: string[]
@@ -446,7 +448,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       patch({ spec: reviewed, stage: 'sampling', stageStartedAt: t3, fixes, times: { review: times.review } })
       let withSamples = reviewed
       try {
-        withSamples = await generateSampleInputs(ai!, clean, reviewed, analysis, redesign)
+        withSamples = await generateSampleInputs(ai!, clean, reviewed, analysis, redesign, (msg) => seq === buildSeq.current && patch({ sampleProgress: msg }))
         times.sample = secsSince(t3)
       } catch {
         /* the app still works with the built-in sample files */
@@ -783,7 +785,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           </button>
         </div>
       </Modal>
-      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} stage={building.stage} stageStartedAt={building.stageStartedAt} times={building.times} analysis={building.analysis} fixes={building.fixes} onSkip={() => continueBuild.current?.()} />}
+      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} stage={building.stage} stageStartedAt={building.stageStartedAt} times={building.times} analysis={building.analysis} fixes={building.fixes} sampleProgress={building.sampleProgress} onSkip={() => continueBuild.current?.()} />}
     </div>
   )
 }
