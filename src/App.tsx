@@ -15,7 +15,7 @@ import { HostedClaudeProvider } from './ai/hosted'
 import { suggestionsFor } from './ai/mock'
 import type { ChatMessage, Proposal, Scope } from './ai/types'
 import { compileApp, fingerprint, updateApp, type AppSpec } from './build/spec'
-import { analyzeFlow, designApp, generateSampleInputs, reviewDesign, type FlowAnalysis } from './build/design'
+import { analyzeFlow, applyAnswers, designApp, generateSampleInputs, reviewDesign, type FlowAnalysis } from './build/design'
 import { extractText } from './build/fileText'
 import TopBar from './components/TopBar'
 import BlockLibrary from './components/BlockLibrary'
@@ -85,8 +85,12 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     error?: string
     designing?: string[]
     noAiReason?: string
-    stage?: 'analyzing' | 'questions' | 'designing' | 'reviewing' | 'sampling' | 'done'
+    stage?: 'analyzing' | 'questions' | 'applying' | 'designing' | 'reviewing' | 'sampling' | 'done'
     stageStartedAt?: number
+    /** How Claude changed the flowchart from the answers to its questions */
+    answerChanges?: string[]
+    /** Why the answers couldn't be put on the flowchart, if they couldn't */
+    answerError?: string
     /** What the sample-data pass is doing right now */
     sampleProgress?: string
     times?: { analyze?: number; design?: number; review?: number; sample?: number }
@@ -366,9 +370,17 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
   const scopeDetail = effectiveScope === 'block' && selectedBlock ? selectedBlock.data.name : effectiveScope === 'workflow' && activeWorkflow ? activeWorkflow.name : project.appName
 
   /* ------------------------- build ------------------------- */
-  const build = (mode: 'update' | 'rebuild' | 'redesign' = 'update', instructionsOverride?: string) => {
+  /**
+   * `resume` continues a build after the user answered Claude's questions: the flowchart
+   * already carries the answers and the analysis is reused, so Claude doesn't study it again.
+   */
+  const build = (
+    mode: 'update' | 'rebuild' | 'redesign' = 'update',
+    instructionsOverride?: string,
+    resume?: { project: Project; analysis: FlowAnalysis; startedAt: number; analyzeSecs?: number; changes: string[]; error?: string; designing?: string[] },
+  ) => {
     if (preview) setPreview(null)
-    if (!project.nodes.some(isBlock)) {
+    if (!(resume?.project ?? project).nodes.some(isBlock)) {
       setTab('assistant')
       setMessages((m) => [
         ...m,
@@ -376,14 +388,15 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       ])
       return
     }
-    const clean = instructionsOverride !== undefined ? { ...stripMarks(project), appInstructions: instructionsOverride } : stripMarks(project)
+    const base = resume?.project ?? project
+    const clean = instructionsOverride !== undefined ? { ...stripMarks(base), appInstructions: instructionsOverride } : stripMarks(base)
     const ai = provider.name === 'Claude' && provider.json ? provider : undefined
     let spec: AppSpec
     let buildMode: 'build' | 'update' | 'rebuild'
     let redesign: Set<string> | undefined
     if (built && (mode === 'update' || mode === 'redesign')) {
       spec = updateApp(built, clean, messages, mode === 'redesign')
-      if (!spec.changes?.length) {
+      if (!spec.changes?.length && !resume) {
         // Nothing the app depends on changed (e.g. blocks were only moved): say so instead of silently skipping Claude
         const same = { ...built, fingerprint: spec.fingerprint }
         setBuilt(same)
@@ -394,6 +407,11 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       buildMode = 'update'
       // Only workflows the update touched (or that were never designed) go back to Claude
       redesign = new Set(spec.workflows.filter((w) => !w.design).map((w) => w.id))
+      // After answering questions, the workflows Claude was building still get built, even if the answers changed nothing else
+      for (const id of resume?.designing ?? []) {
+        const w = spec.workflows.find((x) => x.id === id || x.steps.some((st) => st.id === id))
+        if (w) redesign.add(w.id)
+      }
     } else {
       if (mode === 'rebuild') removeKey(appStateKey(projectId))
       spec = compileApp(clean, messages)
@@ -403,8 +421,14 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     const needsAI = !!ai && (!redesign || redesign.size > 0)
     if (!ai) spec = { ...spec, notes: ['Built without AI: the app uses built-in templates and sample data. Open this page in claude.ai to have Claude design and run it.', ...spec.notes] }
     const designing = redesign ? [...redesign] : spec.workflows.map((w) => w.id)
-    const startedAt = Date.now()
-    setBuilding({ spec, mode: buildMode, pending: needsAI, ai: needsAI, startedAt, designing, noAiReason: ai ? undefined : aiStatus.reason, stage: needsAI ? 'analyzing' : 'done', stageStartedAt: startedAt, times: {} })
+    const startedAt = resume?.startedAt ?? Date.now()
+    // The analysis was made before the answers changed the flowchart: point it at the workflows as they are now
+    const resumed = resume && needsAI ? remapAnalysis(resume.analysis, spec) : undefined
+    setBuilding({
+      spec, mode: buildMode, pending: needsAI, ai: needsAI, startedAt, designing, noAiReason: ai ? undefined : aiStatus.reason,
+      stage: !needsAI ? 'done' : resumed ? 'designing' : 'analyzing', stageStartedAt: Date.now(), times: resume ? { analyze: resume.analyzeSecs } : {},
+      analysis: resumed, answerChanges: resume?.changes, answerError: resume?.error,
+    })
     continueBuild.current = null
     if (!needsAI) return
     // What the user said to the assistant is part of the brief
@@ -414,7 +438,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       .map((m) => m.text.slice(0, 400))
     const patch = (p: Partial<NonNullable<typeof building>>) => seq === buildSeq.current && setBuilding((b) => (b ? { ...b, ...p, times: { ...b.times, ...p.times } } : b))
     const secsSince = (t: number) => Math.round((Date.now() - t) / 1000)
-    const times: { analyze?: number; design?: number; review?: number; sample?: number } = {}
+    const times: { analyze?: number; design?: number; review?: number; sample?: number } = { analyze: resume?.analyzeSecs }
 
     // Passes 2 and 3: design from the analysis, then review and correct the design
     const designAndReview = async (analysis?: FlowAnalysis) => {
@@ -465,6 +489,10 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       patch({ spec: { ...withSamples, notes: [...notes, ...withSamples.notes] }, stage: 'done', pending: false, times: { sample: times.sample } })
     }
 
+    if (resumed) {
+      void designAndReview(resumed)
+      return
+    }
     // Pass 1: study the flowchart and raise questions before designing anything
     analyzeFlow(ai!, clean, spec, chatNotes, redesign)
       .then((analysis) => {
@@ -483,15 +511,39 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         void designAndReview(undefined)
       })
   }
-  /** Saves the answers to Claude's pre-build questions in the app instructions, then builds again with them. */
-  const answerQuestions = (answers: { question: string; answer: string }[]) => {
-    if (!answers.length || !building) return
+  /**
+   * Answers to Claude's pre-build questions: Claude puts them on the flowchart (the blocks
+   * they affect), the answers are also kept in the app instructions so they're never asked
+   * again, and the build carries on from the design pass with the analysis it already has.
+   */
+  const answerQuestions = async (answers: { question: string; answer: string }[]) => {
+    const b = building
+    if (!answers.length || !b?.analysis) return
+    const seq = buildSeq.current
     const head = 'Decisions made before building:'
     const lines = answers.map((a) => `- ${a.question} → ${a.answer}`).join('\n')
     const current = project.appInstructions.trim()
-    const next = current.includes(head) ? `${current}\n${lines}` : `${current}${current ? '\n\n' : ''}${head}\n${lines}`
-    store.update((p) => ({ ...p, appInstructions: next }))
-    build(building.mode === 'rebuild' ? 'rebuild' : 'update', next)
+    const instructions = current.includes(head) ? `${current}\n${lines}` : `${current}${current ? '\n\n' : ''}${head}\n${lines}`
+    let next: Project = { ...stripMarks(project), appInstructions: instructions }
+    let analysis = b.analysis
+    let changes: string[] = []
+    let error: string | undefined
+    setBuilding((x) => (x ? { ...x, stage: 'applying', stageStartedAt: Date.now(), pending: true } : x))
+    const ai = provider.json ? provider : undefined
+    if (ai) {
+      try {
+        const r = await applyAnswers(ai, next, b.analysis, answers)
+        const res = applyActions(next, r.actions)
+        next = res.project
+        analysis = r.analysis
+        changes = r.changes.length ? r.changes : r.actions.length ? [`${r.actions.length} change${r.actions.length === 1 ? '' : 's'} to the flowchart`] : []
+      } catch (e) {
+        error = (e as Error).message
+      }
+    }
+    if (seq !== buildSeq.current) return
+    store.update(() => next)
+    build(b.mode === 'rebuild' ? 'rebuild' : 'update', undefined, { project: next, analysis, startedAt: b.startedAt ?? Date.now(), analyzeSecs: b.times?.analyze, changes, error, designing: b.designing })
   }
 
   const onBuilt = useCallback(() => {
@@ -785,7 +837,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           </button>
         </div>
       </Modal>
-      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} stage={building.stage} stageStartedAt={building.stageStartedAt} times={building.times} analysis={building.analysis} fixes={building.fixes} sampleProgress={building.sampleProgress} onSkip={() => continueBuild.current?.()} />}
+      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} stage={building.stage} stageStartedAt={building.stageStartedAt} times={building.times} analysis={building.analysis} fixes={building.fixes} sampleProgress={building.sampleProgress} answerChanges={building.answerChanges} answerError={building.answerError} onSkip={() => continueBuild.current?.()} />}
     </div>
   )
 }
@@ -812,4 +864,15 @@ function TabBtn({ active, onClick, icon, children }: { active: boolean; onClick:
       {children}
     </button>
   )
+}
+
+/** Points an analysis made before the flowchart changed at the workflows as they are now (their ids can change when blocks are added). */
+function remapAnalysis(analysis: FlowAnalysis, spec: AppSpec): FlowAnalysis {
+  const workflows = analysis.workflows.map((a, i) => {
+    if (spec.workflows.some((w) => w.id === a.id)) return a
+    // a workflow's id is one of its block ids, so find the workflow that now contains that block
+    const home = spec.workflows.find((w) => w.steps.some((x) => x.id === a.id)) ?? (analysis.workflows.length === spec.workflows.length ? spec.workflows[i] : undefined)
+    return home ? { ...a, id: home.id } : a
+  })
+  return { ...analysis, workflows, questions: [] }
 }

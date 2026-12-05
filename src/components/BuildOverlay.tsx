@@ -22,7 +22,7 @@ interface Props {
   /** Why Claude wasn't used, when it wasn't */
   noAiReason?: string
   /** Where the three Claude passes are */
-  stage?: 'analyzing' | 'questions' | 'designing' | 'reviewing' | 'sampling' | 'done'
+  stage?: 'analyzing' | 'questions' | 'applying' | 'designing' | 'reviewing' | 'sampling' | 'done'
   /** When the current pass started */
   stageStartedAt?: number
   /** Seconds each finished pass took */
@@ -35,6 +35,10 @@ interface Props {
   onSkip?: () => void
   /** What the sample-data pass is doing right now */
   sampleProgress?: string
+  /** How Claude changed the flowchart from the answers to its questions */
+  answerChanges?: string[]
+  /** Why the answers couldn't be put on the flowchart */
+  answerError?: string
 }
 
 const SECTION_NAME: Record<string, string> = {
@@ -68,7 +72,7 @@ const KIND_NAME: Record<string, string> = {
  * 1) reading the flowchart (instant, local), 2) the Claude request (live timer,
  * then what Claude understood and designed), 3) opening the preview.
  */
-export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, designing, onAnswer, noAiReason, stage, stageStartedAt, times, analysis, fixes, onSkip, sampleProgress }: Props) {
+export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, designing, onAnswer, noAiReason, stage, stageStartedAt, times, analysis, fixes, onSkip, sampleProgress, answerChanges, answerError }: Props) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!pending) return
@@ -105,7 +109,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
   }, [pending, needsReading, onDone, error])
 
   const live = stageStartedAt ? Math.max(0, Math.round((now - stageStartedAt) / 1000)) : 0
-  const order = ['analyzing', 'questions', 'designing', 'reviewing', 'sampling', 'done']
+  const order = ['analyzing', 'questions', 'applying', 'designing', 'reviewing', 'sampling', 'done']
   const after = (x: string) => order.indexOf(st) > order.indexOf(x)
   const blocks = spec.counts.blocks
   const uiBlocks = spec.workflows.flatMap((w) => w.steps.filter((x) => x.type === 'ui'))
@@ -204,8 +208,20 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
                 })}
               </Step>
 
+              {(st === 'applying' || answerChanges || answerError) && (
+                <Step
+                  state={st === 'applying' ? 'active' : answerError ? 'error' : 'done'}
+                  title={st === 'applying' ? `Claude is putting your answers on the flowchart… ${live}s` : answerError ? 'Your answers couldn’t be put on the flowchart' : 'Claude updated your flowchart with your answers'}
+                >
+                  {st === 'applying' && <Line>Editing the blocks your answers affect, then continuing straight to the design. It won’t study the flowchart again.</Line>}
+                  {answerError && <Line tone="error">{answerError.replace(/\.$/, '')}. Your answers were saved in the app instructions and the build continued with them.</Line>}
+                  {!answerError && answerChanges && (answerChanges.length ? answerChanges.map((c, i) => <Line key={i}>• {c}</Line>) : <Line>No block needed changing; your answers are saved in the app instructions.</Line>)}
+                  {!answerError && answerChanges && answerChanges.length > 0 && <Line>Undo in the builder reverts these edits.</Line>}
+                </Step>
+              )}
+
               <Step
-                state={st === 'designing' ? 'active' : st === 'analyzing' || st === 'questions' ? 'todo' : error && !designed.length ? 'error' : 'done'}
+                state={st === 'designing' ? 'active' : st === 'analyzing' || st === 'questions' || st === 'applying' ? 'todo' : error && !designed.length ? 'error' : 'done'}
                 title={st === 'designing' ? `Claude is designing the app… ${live}s` : error && after('designing') && !designed.length ? 'Claude couldn’t design the app' : after('designing') ? `Claude designed the app${times?.design !== undefined ? ` (${times.design}s)` : ''}` : 'Design the app'}
               >
                 {st === 'designing' && <Line>Deciding the pages, what goes on each, the results and realistic sample data, from its analysis.</Line>}
@@ -299,7 +315,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
               <div className="flex items-center gap-2 text-[14px] font-semibold text-slate-900">
                 <HelpCircle size={16} className="text-indigo-600" /> Before I build, {questions.length === 1 ? 'one question' : `${questions.length} questions`}
               </div>
-              <p className="mt-0.5 text-[12.5px] text-slate-500">Your answers are added to the app instructions so you won’t be asked again.</p>
+              <p className="mt-0.5 text-[12.5px] text-slate-500">Claude puts your answers on the flowchart (and in the app instructions, so you won’t be asked again), then carries on building.</p>
               <div className="mt-3 space-y-4">
                 {questions.map((q, i) => {
                   const cur = choice[i] ?? (q.recommended !== undefined ? q.recommended : q.options.length ? 0 : 'other')

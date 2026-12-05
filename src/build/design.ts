@@ -1,4 +1,5 @@
-import type { AIProvider } from '../ai/types'
+import type { AIAction, AIProvider } from '../ai/types'
+import { serialize, toAction, type RawAction } from '../ai/live'
 import type { Project, ProjectTemplate } from '../types'
 import type { AppSpec, SpecBlock, SpecPage, SpecWorkflow } from './spec'
 import { SECTION_CATALOG, cleanSection, figureKeys, type Section } from './sections'
@@ -300,6 +301,74 @@ Reply with only one JSON object:
   if (targets.length === 1 && workflows.length === 1) workflows[0].id = targets[0].id
   if (!workflows.length) throw new Error('Claude’s analysis came back empty')
   return { workflows, questions: cleanDesign({ items: [{ title: 'x' }], questions: res?.questions } as Record<string, unknown>, targets[0])?.questions ?? [] }
+}
+
+/**
+ * After the user answers Claude's pre-build questions: Claude edits the flowchart so
+ * the blocks themselves carry the answers (not just the app instructions), and folds
+ * the answers into its analysis, so the build can continue without studying again.
+ */
+export async function applyAnswers(
+  ai: AIProvider,
+  project: Project,
+  analysis: FlowAnalysis,
+  answers: { question: string; answer: string }[],
+): Promise<{ actions: AIAction[]; changes: string[]; analysis: FlowAnalysis }> {
+  if (!ai.json) throw new Error('No AI connected')
+  const prompt = `You studied the flowchart below and asked the user some questions before building their application. They have answered. Now update the flowchart so it reflects every answer, and update your analysis.
+
+Current flowchart (JSON, with each block's id):
+${serialize(project)}
+
+Your analysis:
+${JSON.stringify({ workflows: analysis.workflows }, null, 1).slice(0, 30000)}
+
+Questions and the user's answers:
+${answers.map((a, i) => `${i + 1}. ${a.question}\n   Answer: ${a.answer}`).join('\n')}
+
+Edit the flowchart:
+- Put each answer into the block(s) it affects, so someone reading the flowchart alone knows it: usually an updateBlock that rewrites that block's "instructions" (give the complete new text, keeping what was there and the user's own voice) or "considerations". A threshold goes in the Process or Decision block that applies it, a document goes in the Document block, a format in the Output block, and so on.
+- Add a block (and connect it) only when an answer adds a step, input, page or output that isn't on the flowchart yet. Never delete blocks unless an answer says to.
+- Use existing block ids exactly. New blocks get a "ref" such as "new1", used in connect actions.
+
+Then revise the analysis: fold the answers into steps, decisions, inputs and outputs; remove the gaps they settle; keep the same workflow ids.
+
+Reply with only one JSON object:
+{"actions": [Action], "changes": string[] (one short plain-language line per change, e.g. "Reconcile Cash: items over $1,000 are now flagged"), "analysis": {"workflows": [{"id": string, "goal": string, "inputs": string[], "steps": [{"block": string, "does": string, "needs": string, "produces": string}], "decisions": [{"block": string, "condition": string, "paths": string[]}], "outputs": [{"block": string, "contents": string}], "gaps": string[], "assumptions": string[]}]}}
+Each Action is an object with "kind" (addBlock, updateBlock or connect) plus only the fields that kind uses:
+- updateBlock: "id", and any of "name", "instructions", "considerations", "fields" (array of {"key","value"})
+- addBlock: "ref", "block_type" (document|process|output|connector|ui|decision), "name", "instructions", optional "considerations", "fields", "near" (an existing block id to place it next to)
+- connect: "source", "target" (block ids or refs), optional "label" (e.g. "Yes"/"No" from a Decision)`
+  const res = await ai.json<{ actions?: unknown; changes?: unknown; analysis?: { workflows?: unknown } }>(prompt, { depth: 'deep' })
+  const nulls: RawAction = { kind: 'updateBlock', ref: null, id: null, source: null, target: null, label: null, near: null, block_type: null, name: null, instructions: null, considerations: null, fields: null, text: null, mode: null, ids: null, for_refs: null }
+  const actions = (Array.isArray(res?.actions) ? res.actions : [])
+    .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object' && ['addBlock', 'updateBlock', 'connect'].includes(str((a as { kind?: unknown }).kind)))
+    .map((a) => {
+      try {
+        return toAction({ ...nulls, ...a } as RawAction)
+      } catch {
+        return null
+      }
+    })
+    .filter((a): a is AIAction => !!a)
+  const arr = <T,>(v: unknown, f: (x: Record<string, unknown>) => T): T[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object').map(f) : [])
+  const revised = arr(res?.analysis?.workflows, (w) => ({
+    id: str(w.id),
+    goal: str(w.goal),
+    inputs: strList(w.inputs, 12),
+    steps: arr(w.steps, (x) => ({ block: str(x.block), does: str(x.does), needs: str(x.needs), produces: str(x.produces) })),
+    decisions: arr(w.decisions, (x) => ({ block: str(x.block), condition: str(x.condition), paths: strList(x.paths, 6) })),
+    outputs: arr(w.outputs, (x) => ({ block: str(x.block), contents: str(x.contents) })),
+    gaps: strList(w.gaps, 10),
+    assumptions: strList(w.assumptions, 10),
+  })).filter((w) => w.goal || w.steps.length)
+  if (analysis.workflows.length === 1 && revised.length === 1) revised[0].id = analysis.workflows[0].id
+  return {
+    actions,
+    changes: strList(res?.changes, 12),
+    // the questions are settled: never carry them forward
+    analysis: { workflows: revised.length ? revised : analysis.workflows, questions: [] },
+  }
 }
 
 /* ----------------------------- 3. review ----------------------------- */
