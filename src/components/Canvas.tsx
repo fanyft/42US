@@ -19,6 +19,7 @@ import BlockNodeView from './nodes/BlockNodeView'
 import HeadingNodeView from './nodes/HeadingNodeView'
 import { BLOCKS } from '../lib/blocks'
 import { NODE_W } from '../lib/sample'
+import { SKILL_DND } from './skillsContext'
 
 const nodeTypes: NodeTypes = {
   block: BlockNodeView as NodeTypes[string],
@@ -35,6 +36,8 @@ interface Props {
   onEdgesChange: (c: EdgeChangeset<AppEdge>) => void
   onConnect: (c: Connection) => void
   onDropBlock: (type: BlockType | 'heading', pos: { x: number; y: number }) => void
+  /** A skill from the library was dropped on a block (blockId undefined: dropped on empty canvas) */
+  onDropSkill?: (skillId: string, blockId: string | undefined) => void
   onNodeDragStart: () => void
   onPaneClick: () => void
   onNodeClick?: (id: string) => void
@@ -70,12 +73,19 @@ export default function Canvas(p: Props) {
 
   const onDragOver = useCallback((e: DragEvent) => {
     e.preventDefault()
-    e.dataTransfer.dropEffect = 'move'
+    e.dataTransfer.dropEffect = e.dataTransfer.types.includes(SKILL_DND) ? 'copy' : 'move'
   }, [])
 
   const onDrop = useCallback(
     (e: DragEvent) => {
       e.preventDefault()
+      const skillId = e.dataTransfer.getData(SKILL_DND)
+      if (skillId) {
+        // the block under the pointer, if any
+        const el = document.elementsFromPoint(e.clientX, e.clientY).find((x) => x.classList.contains('react-flow__node')) as HTMLElement | undefined
+        p.onDropSkill?.(skillId, el?.dataset.id)
+        return
+      }
       const type = e.dataTransfer.getData(DND_TYPE) as BlockType | 'heading'
       if (!type) return
       const pos = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY })

@@ -1,5 +1,6 @@
 import type { AIAction, AIProvider } from '../ai/types'
 import { serialize, toAction, type RawAction } from '../ai/live'
+import { skillsPrompt, type SkillVersion } from '../lib/skills'
 import type { Project, ProjectTemplate } from '../types'
 import type { AppSpec, SpecBlock, SpecPage, SpecWorkflow } from './spec'
 import { SECTION_CATALOG, cleanSection, figureKeys, type Section } from './sections'
@@ -62,7 +63,7 @@ export interface DecisionResult {
   reason: string
 }
 
-const ITEM_SHAPE = `{"title": string, "detail": string (1-2 sentences, specific amounts/dates/references), "category": one of the categories, "severity": "high"|"medium"|"low", "location": string (file and page/row/section), "cols": {<column key>: string value, ...}}`
+export const ITEM_SHAPE = `{"title": string, "detail": string (1-2 sentences, specific amounts/dates/references), "category": one of the categories, "severity": "high"|"medium"|"low", "location": string (file and page/row/section), "cols": {<column key>: string value, ...}}`
 
 function fieldsText(s: SpecBlock) {
   return Object.entries(s.fields)
@@ -110,8 +111,8 @@ Reply with only one JSON object:
 {"theme": {"accent": string, "nav": "sidebar"|"top"}, "workflows": [{"id": string, "understanding": string[], "questions": [{"question": string, "options": string[], "recommended": number (index of the option you recommend)}], "itemNoun": string (singular), "accept": string (file types accepted), "sampleFiles": string[], "categories": string[], "columns": [{"key": string, "label": string, "align"?: "right"}], "summary": string, "sampleFigures": {string: string}, "pages": [{"id": string (short slug), "name": string, "purpose": string (why this page exists, one sentence), "intro": string (one or two sentences shown to the end user), "fromBlocks": string[] (ids of UI blocks it fulfils), "sections": [Section]}], "items": [${ITEM_SHAPE}]}]}`
 }
 
-const str = (v: unknown, d = '') => (typeof v === 'string' ? v : d)
-const strList = (v: unknown, max: number) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).slice(0, max) : []) as string[]
+export const str = (v: unknown, d = '') => (typeof v === 'string' ? v : d)
+export const strList = (v: unknown, max: number) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).slice(0, max) : []) as string[]
 
 function cleanDesign(raw: Record<string, unknown> | undefined, w: SpecWorkflow): WorkflowDesign | undefined {
   if (!raw || !Array.isArray(raw.items) || !raw.items.length) return undefined
@@ -159,7 +160,7 @@ function cleanDesign(raw: Record<string, unknown> | undefined, w: SpecWorkflow):
   }
 }
 
-function cleanItems(raw: unknown, colKeys: string[]): DesignItem[] {
+export function cleanItems(raw: unknown, colKeys: string[]): DesignItem[] {
   if (!Array.isArray(raw)) return []
   return raw
     .filter((i): i is Record<string, unknown> => !!i && typeof i === 'object' && typeof (i as { title?: unknown }).title === 'string')
@@ -435,7 +436,20 @@ Reply with only one JSON object: the complete corrected design in exactly the sa
   }
 }
 
-/** Runs a workflow on the user's actual files with Claude, including its decisions. */
+/** Named figures the app's pages display (balances, test outcomes…), with the labels they appear under. */
+export function figureLabelsOf(wf: SpecWorkflow): Map<string, string> {
+  const figureLabels = new Map<string, string>()
+  for (const pg of wf.pages)
+    for (const sec of pg.sections ?? []) {
+      if (sec.type === 'stats') sec.values.forEach((v) => v.source === 'figure' && v.figure && figureLabels.set(v.figure, v.label))
+      if (sec.type === 'reconciliation') sec.lines.forEach((v) => v.source === 'figure' && v.figure && figureLabels.set(v.figure, `${sec.title}: ${v.label}`))
+      if (sec.type === 'checklist') sec.entries.forEach((e) => e.figure && figureLabels.set(e.figure, `Checklist item "${e.label}" — reply "pass", "fail", "n/a" or a short note`))
+    }
+  for (const k of figureKeys(wf.pages.flatMap((p) => p.sections ?? []))) if (!figureLabels.has(k)) figureLabels.set(k, k)
+  return figureLabels
+}
+
+/** Runs a workflow on the user's actual files with Claude in one request ("Quick run"), including its decisions. */
 export async function analyzeFiles(
   ai: AIProvider,
   app: { appName: string; appInstructions: string },
@@ -447,15 +461,7 @@ export async function analyzeFiles(
   const readable = files.filter((f) => f.text.trim())
   const budget = Math.floor(150_000 / Math.max(readable.length, 1))
   const expected = wf.inputs.map((i) => `"${i.name}": ${i.instructions || '(no description)'}`)
-  // Named figures the app's pages display (balances, test outcomes…), with the labels they appear under
-  const figureLabels = new Map<string, string>()
-  for (const pg of wf.pages)
-    for (const sec of pg.sections ?? []) {
-      if (sec.type === 'stats') sec.values.forEach((v) => v.source === 'figure' && v.figure && figureLabels.set(v.figure, v.label))
-      if (sec.type === 'reconciliation') sec.lines.forEach((v) => v.source === 'figure' && v.figure && figureLabels.set(v.figure, `${sec.title}: ${v.label}`))
-      if (sec.type === 'checklist') sec.entries.forEach((e) => e.figure && figureLabels.set(e.figure, `Checklist item "${e.label}" — reply "pass", "fail", "n/a" or a short note`))
-    }
-  for (const k of figureKeys(wf.pages.flatMap((p) => p.sections ?? []))) if (!figureLabels.has(k)) figureLabels.set(k, k)
+  const figureLabels = figureLabelsOf(wf)
   const prompt = `You are the processing engine of a business application. Carry out this workflow on the user's uploaded files, exactly as the blocks describe, and report the results.
 
 Application: ${app.appName}
@@ -516,6 +522,7 @@ export async function generateOutputDoc(
   output: SpecBlock,
   items: Item[],
   summary: string | undefined,
+  skills: SkillVersion[] = [],
 ): Promise<OutputDoc> {
   if (!ai.json) throw new Error('No AI connected')
   const tname = (output.fields.template ?? '').trim().toLowerCase()
@@ -539,7 +546,7 @@ ${template ? `This output must reproduce the user's template "${template.name}" 
 ${template.text.slice(0, 30000)}
 
 Reproduce its structure: ${/\.xls/i.test(template.name) ? 'one section per worksheet tab, in the same order, with "heading" set to the exact tab name; inside each, the same row labels and column headings (as a table), filled in with values from the results; keep its legends, procedure lists and sign-off lines.' : 'the same headings in the same order, the same tables with the same column headings, filled in from the results; keep its procedure lists and sign-off lines.'} Leave a cell blank rather than inventing data.
-` : ''}Follow the output's instructions for structure and content. For Excel or CSV formats, put the main content in tables (each section becomes a worksheet). Use only the data above.
+` : ''}${skillsPrompt(skills, 30000)}Follow the output's instructions${skills.length ? ' and skills' : ''} for structure and content. For Excel or CSV formats, put the main content in tables (each section becomes a worksheet). Use only the data above.
 Reply with only one JSON object: {"title": string, "sections": [{"heading": string, "paragraphs": string[], "table"?: {"columns": string[], "rows": string[][]}}]}`
   const res = await ai.json<{ title?: unknown; sections?: unknown }>(prompt)
   const sections = (Array.isArray(res?.sections) ? res.sections : [])

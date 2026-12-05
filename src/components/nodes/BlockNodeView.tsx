@@ -1,6 +1,6 @@
 import { memo } from 'react'
 import { Handle, NodeToolbar, Position, type NodeProps } from '@xyflow/react'
-import { Copy, Sparkles, Trash2 } from 'lucide-react'
+import { Copy, GraduationCap, Sparkles, Trash2 } from 'lucide-react'
 import { useCanvasActions } from '../canvasActions'
 import type { BlockNode } from '../../types'
 import { BLOCKS, blockBadge } from '../../lib/blocks'
@@ -68,6 +68,15 @@ function BlockNodeView({ id, data, selected }: NodeProps<BlockNode>) {
         <div className="mt-1 line-clamp-3 text-[12px] leading-[1.45] text-slate-500">
           {data.instructions || <span className="italic text-slate-400">Describe this step in plain language…</span>}
         </div>
+        {(data.skills?.length ?? 0) > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1">
+            {data.skills!.map((k) => (
+              <span key={k.skillId} title={`Uses the skill “${k.name}”, version ${k.version}`} className="inline-flex max-w-full items-center gap-1 truncate rounded-md bg-violet-50 px-1.5 py-0.5 text-[10.5px] font-medium text-violet-700">
+                <GraduationCap size={11} className="shrink-0" /> <span className="truncate">{k.name}</span> <span className="text-violet-400">v{k.version}</span>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
       <NodeToolbar isVisible={selected && !actions.previewing} position={Position.Top} offset={10}>
         <div className="flex items-center gap-0.5 rounded-xl border border-slate-200 bg-white p-1 shadow-pop">

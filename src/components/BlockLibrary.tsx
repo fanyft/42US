@@ -1,4 +1,7 @@
-import { GripVertical, Heading, Workflow as WorkflowIcon } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { FileText, GraduationCap, GripVertical, Heading, Loader2, Plus, Upload, Workflow as WorkflowIcon } from 'lucide-react'
+import { SKILL_DND, useSkills } from './skillsContext'
+import { latest } from '../lib/skills'
 import type { BlockType } from '../types'
 import { BLOCKS, BLOCK_ORDER } from '../lib/blocks'
 import type { Workflow } from '../lib/graph'
@@ -67,6 +70,8 @@ export default function BlockLibrary({ workflows, activeWorkflowId, onAdd, onFoc
           </div>
         </div>
 
+        <SkillsSection />
+
         <div className="mt-6">
           <h2 className="px-1 text-[11px] font-semibold uppercase tracking-[.1em] text-slate-400">Workflows</h2>
           {workflows.length === 0 ? (
@@ -96,5 +101,96 @@ export default function BlockLibrary({ workflows, activeWorkflowId, onAdd, onFoc
         </div>
       </div>
     </aside>
+  )
+}
+
+/** The personal skill library: drag a skill onto a Process, Decision or Output block. */
+function SkillsSection() {
+  const api = useSkills()
+  const [menu, setMenu] = useState(false)
+  const importRef = useRef<HTMLInputElement>(null)
+  const docRef = useRef<HTMLInputElement>(null)
+  if (!api) return null
+  const { library } = api
+  return (
+    <div className="mt-6">
+      <div className="relative flex items-center px-1">
+        <h2 className="flex-1 text-[11px] font-semibold uppercase tracking-[.1em] text-slate-400">Skills</h2>
+        <button onClick={() => setMenu((m) => !m)} title="Add a skill" aria-label="Add a skill" className="rounded-md p-1 text-slate-500 hover:bg-slate-100">
+          <Plus size={15} />
+        </button>
+        {menu && (
+          <>
+            <div className="fixed inset-0 z-30" onClick={() => setMenu(false)} />
+            <div className="absolute right-0 top-7 z-40 w-[230px] rounded-xl border border-slate-200 bg-white p-1 shadow-pop">
+              {(
+                [
+                  [GraduationCap, 'New skill', 'Write the procedure yourself', () => api.create()],
+                  [Upload, 'Import skill', '.zip folder or SKILL.md', () => importRef.current?.click()],
+                  [FileText, 'Create from a document', api.canAI ? 'Claude drafts it from a policy or audit program' : 'Attaches it as reference; Claude drafts when connected', () => docRef.current?.click()],
+                ] as const
+              ).map(([Icon, label, sub, fn]) => (
+                <button
+                  key={label}
+                  onClick={() => {
+                    setMenu(false)
+                    fn()
+                  }}
+                  className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50"
+                >
+                  <Icon size={15} className="mt-0.5 shrink-0 text-violet-600" />
+                  <span>
+                    <span className="block text-[12.5px] font-medium text-slate-800">{label}</span>
+                    <span className="block text-[11px] leading-snug text-slate-500">{sub}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <input ref={importRef} type="file" accept=".zip,.md,.markdown" className="hidden" onChange={(e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ''
+          if (f) api.importFile(f)
+        }} />
+        <input ref={docRef} type="file" accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.md" className="hidden" onChange={(e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ''
+          if (f) api.fromDocument(f)
+        }} />
+      </div>
+      {api.busy && (
+        <div className="mx-1 mt-2 flex items-center gap-2 rounded-lg bg-violet-50 px-2.5 py-2 text-[11.5px] text-violet-800">
+          <Loader2 size={13} className="shrink-0 animate-spin" /> {api.busy}
+        </div>
+      )}
+      {library.length === 0 ? (
+        <p className="mt-2 px-1 text-[12px] leading-relaxed text-slate-400">Reusable expertise for your steps: a procedure, rules and reference files. Add one, then drag it onto a Process, Decision or Output block.</p>
+      ) : (
+        <ul className="mt-2 space-y-1">
+          {library.map((sk) => {
+            const v = latest(sk)
+            return (
+              <li key={sk.id}>
+                <button
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(SKILL_DND, sk.id)
+                    e.dataTransfer.effectAllowed = 'copy'
+                  }}
+                  onClick={() => api.open(sk.id)}
+                  title={`${v.description || v.title}\n\nDrag onto a Process, Decision or Output block to use it.`}
+                  className="group flex w-full cursor-grab items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-violet-50 active:cursor-grabbing"
+                >
+                  <GraduationCap size={14} className="shrink-0 text-violet-500" />
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-slate-700">{v.title}</span>
+                  <span className="shrink-0 text-[10.5px] text-slate-400">v{v.version}</span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
   )
 }

@@ -1,3 +1,4 @@
+import type { SkillVersion } from './lib/skills'
 import type { Edge, Node } from '@xyflow/react'
 
 export type BlockType = 'document' | 'process' | 'output' | 'connector' | 'ui' | 'decision'
@@ -14,6 +15,15 @@ export interface BlockData {
   fields: Record<string, string>
   /** Transient marker used while previewing AI proposals */
   aiMark?: AiMark
+  /** Skills this block uses, each pinned to a version */
+  skills?: SkillRef[]
+}
+
+/** A skill pinned on a block (its content is in Project.skills) */
+export interface SkillRef {
+  skillId: string
+  version: number
+  name: string
 }
 
 export interface HeadingData {
@@ -42,6 +52,8 @@ export interface Project {
   edges: AppEdge[]
   /** Templates uploaded through the AI assistant */
   templates?: ProjectTemplate[]
+  /** Snapshots of the skill versions blocks pin, keyed "<skillId>@<version>" */
+  skills?: Record<string, SkillVersion>
 }
 
 export const isBlock = (n: AppNode): n is BlockNode => n.type === 'block'

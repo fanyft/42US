@@ -1,8 +1,7 @@
-import type { ProjectTemplate } from '../types'
 import { useState } from 'react'
 import { ArrowLeft, Check, Info, Lock, Monitor, RefreshCw, RotateCcw, Tablet, Workflow } from 'lucide-react'
 import type { AppSpec } from '../build/spec'
-import GeneratedApp from './GeneratedApp'
+import GeneratedApp, { type AppInfo } from './GeneratedApp'
 import { useIsMobile } from '../lib/useIsMobile'
 import type { AIProvider } from '../ai/types'
 
@@ -14,7 +13,7 @@ interface Props {
   onRebuildFull: () => void
   storageKey?: string
   ai?: AIProvider
-  app?: { appName: string; appInstructions: string; templates?: ProjectTemplate[] }
+  app?: AppInfo
 }
 
 export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildFull, storageKey, ai, app }: Props) {

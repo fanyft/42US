@@ -30,6 +30,9 @@ import type { Item } from '../build/sampleData'
 import { readJSON, writeJSON } from '../state/projects'
 import { metaFor, generateItems } from '../build/sampleData'
 import { buildFromDoc, buildOutput, download, sampleFileName, sampleInputToFile } from '../build/files'
+import { runSteps, type StepTrace } from '../build/steps'
+import { StepList } from './StepList'
+import type { SkillVersion } from '../lib/skills'
 import { analyzeFiles, generateOutputDoc, generateSampleInputs, type OutputDoc, type SampleKit } from '../build/design'
 import { extractText } from '../build/fileText'
 import type { AIProvider } from '../ai/types'
@@ -66,11 +69,23 @@ function pageIcon(p: SpecPage): typeof Home {
   return pick.find(([t]) => types.includes(t as never))?.[1] ?? AppWindow
 }
 
+/** What the generated app knows about the project it was built from */
+export interface AppInfo {
+  appName: string
+  appInstructions: string
+  templates?: ProjectTemplate[]
+  /** The pinned skill versions a block uses */
+  skillsFor?: (blockId: string) => SkillVersion[]
+}
+
 type Modal =
   | {
       kind: 'run'
       wf: SpecWorkflow
       live: boolean
+      /** 'steps': one request per step; 'quick': the whole workflow in one request */
+      mode?: 'steps' | 'quick'
+      steps?: StepTrace[]
       phase: 'reading' | 'analyzing' | 'finished'
       startedAt: number
       read?: { name: string; chars: number; note?: string }[]
@@ -139,7 +154,7 @@ interface Saved {
   seenVersion?: number
 }
 
-export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppSpec; storageKey?: string; ai?: AIProvider; app?: { appName: string; appInstructions: string; templates?: ProjectTemplate[] } }) {
+export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppSpec; storageKey?: string; ai?: AIProvider; app?: AppInfo }) {
   // Uploaded File objects (kept in memory only; names are persisted with the state)
   const fileObjs = useRef(new Map<string, Map<string, File>>())
   const [boot] = useState(() => {
@@ -284,7 +299,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
             ? 'Claude isn’t connected in this view, so your files weren’t read.'
             : 'Your files need to be added again after the page reloads.'
         const decisionPath = decisionPathFor(wf, items)
-        patch(wfId, (s) => ({ ...s, items, figures: undefined, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `${why} Upload your own files and run again to have them analyzed.`, decisionPath, missing: undefined }))
+        patch(wfId, (s) => ({ ...s, items, figures: undefined, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `${why} Upload your own files and run again to have them analyzed.`, decisionPath, missing: undefined, trace: undefined }))
         setModal({
           kind: 'run', wf, live, phase: 'finished', startedAt,
           outcome: { source: 'sample', count: items.length, decisions: decisionPath ? [`${wf.decisions[0].block.name}: ${decisionPath} (sample rule, not evaluated by Claude)`] : [], note: why, target: routeAfterRun(wf, []) },
@@ -297,9 +312,19 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       const read = texts.map((t) => ({ name: t.name, chars: t.text.length, note: t.note }))
       setModal((m) => (m && m.kind === 'run' && m.wf.id === wfId ? { ...m, phase: 'analyzing', read } : m))
 
-      // 2. Claude carries out the workflow, including its decisions
+      // 2. Claude carries out the workflow: step by step (each block its own request), or all at once ("Quick run")
+      const mode = stateRef.current[wfId]?.ui?.runMode === 'quick' ? 'quick' : 'steps'
+      const info = app ?? { appName: spec.name, appInstructions: '' }
+      const skillsFor = (id: string) => app?.skillsFor?.(id) ?? []
+      setModal((m) => (m && m.kind === 'run' && m.wf.id === wfId ? { ...m, mode } : m))
       try {
-        const r = await analyzeFiles(ai!, app ?? { appName: spec.name, appInstructions: '' }, wf, texts)
+        const r =
+          mode === 'quick'
+            ? { ...(await analyzeFiles(ai!, info, wf, texts)), trace: undefined as StepTrace[] | undefined }
+            : await runSteps(ai!, info, wf, texts, {
+                skillsFor,
+                onUpdate: (steps) => setModal((m) => (m && m.kind === 'run' && m.wf.id === wfId ? { ...m, steps } : m)),
+              })
         const chosen = wf.decisions.map((d) => {
           const res = r.decisions.find((x) => x.id === d.block.id) ?? (wf.decisions.length === 1 ? r.decisions[0] : undefined)
           const path = res ? d.paths.find((p) => p.label.toLowerCase() === res.path.toLowerCase()) ?? d.paths.find((p) => res.path.toLowerCase().includes(p.label.toLowerCase())) : undefined
@@ -317,6 +342,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
           summary: r.summary,
           runNote: undefined,
           missing: r.missing,
+          trace: r.trace,
           decisionPath: decisionTexts.length ? decisionTexts.join(' · ') : undefined,
           docPreview: firstDoc ? { name: firstDoc.name, text: firstDoc.text.slice(0, 12000) } : undefined,
         }))
@@ -328,7 +354,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       } catch (e) {
         const items = generateItems(wf)
         const msg = (e as Error).message
-        patch(wfId, (s) => ({ ...s, items, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `Claude couldn’t analyze your files (${msg}), so sample results are shown.`, decisionPath: decisionPathFor(wf, items) }))
+        patch(wfId, (s) => ({ ...s, items, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `Claude couldn’t analyze your files (${msg}), so sample results are shown.`, decisionPath: decisionPathFor(wf, items), trace: undefined }))
         setModal((m) => (m && m.kind === 'run' && m.wf.id === wfId ? { ...m, phase: 'finished', outcome: { source: 'sample', count: items.length, decisions: [], error: msg, target: routeAfterRun(wf, []) } } : m))
       }
     },
@@ -374,7 +400,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
           toast(err ? `${o.name} made from the results list (Claude couldn’t write it: ${err})` : doc ? `${o.name} written by Claude` : `${o.name} is ready`)
         }
         if (ai?.json && st.source === 'files') {
-          generateOutputDoc(ai, app ?? { appName: spec.name, appInstructions: '' }, wf, o, st.items, st.summary)
+          generateOutputDoc(ai, app ?? { appName: spec.name, appInstructions: '' }, wf, o, st.items, st.summary, app?.skillsFor?.(o.id) ?? [])
             .then((doc) => done(doc))
             .catch((e: Error) => done(undefined, e.message))
         } else setTimeout(() => done(), 900)
@@ -831,7 +857,7 @@ function Field({ label, value }: { label: string; value: string }) {
 
 type RunModalState = Extract<Modal, { kind: 'run' }>
 
-/** Shows what a run is really doing: reading files, waiting for Claude, and what came back. */
+
 function RunModal({ modal, accent, onClose }: { modal: RunModalState; accent: string; onClose: (target: Route) => void }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -873,9 +899,18 @@ function RunModal({ modal, accent, onClose }: { modal: RunModalState; accent: st
             </Row>
             <Row
               state={modal.phase === 'reading' ? 'todo' : modal.phase === 'analyzing' ? 'active' : o?.error ? 'warn' : 'done'}
-              title={modal.phase === 'analyzing' ? `Claude is carrying out the workflow… ${secs}s` : o?.error ? 'Claude couldn’t analyze the files' : modal.phase === 'finished' ? `Claude carried out the workflow (${secs}s)` : 'Claude carries out the workflow'}
+              title={
+                modal.phase === 'analyzing'
+                  ? `Claude is carrying out the workflow${modal.mode === 'quick' ? ' in one go' : ' step by step'}… ${secs}s`
+                  : o?.error
+                    ? 'Claude couldn’t analyze the files'
+                    : modal.phase === 'finished'
+                      ? `Claude carried out the workflow${modal.mode === 'quick' ? ' in one go' : ' step by step'} (${secs}s)`
+                      : 'Claude carries out the workflow'
+              }
             >
-              {modal.phase === 'analyzing' && <>Following your blocks: {modal.wf.processes.map((p) => p.name).join(' → ') || 'process steps'}. This usually takes 20 to 90 seconds.</>}
+              {modal.phase === 'analyzing' && modal.mode === 'quick' && <>Quick run: all your blocks in one request ({modal.wf.processes.map((p) => p.name).join(' → ') || 'process steps'}). This usually takes 20 to 90 seconds.</>}
+              {modal.mode !== 'quick' && modal.steps && <StepList steps={modal.steps} accent={accent} now={now} />}
               {o?.error && <>{o.error}. Sample results are shown instead.</>}
               {o && !o.error && <>{o.count} result{o.count === 1 ? '' : 's'} found{o.note ? `. ${o.note}` : ''}.</>}
             </Row>

@@ -1,10 +1,12 @@
 import { useState } from 'react'
-import { ArrowRight, Check, Copy, FileText, Layers, Loader2, MessageCircleQuestion, Pencil, Spline, Trash2, Wand2, X } from 'lucide-react'
+import { ArrowRight, ArrowUpCircle, Check, Copy, GraduationCap, Plus, FileText, Layers, Loader2, MessageCircleQuestion, Pencil, Spline, Trash2, Wand2, X } from 'lucide-react'
 import type { AppEdge, BlockNode, HeadingNode, Project } from '../types'
 import { isBlock } from '../types'
 import { BLOCKS } from '../lib/blocks'
 import type { AIProvider, AIResponse, Proposal } from '../ai/types'
 import { AutoTextarea, Label, RichText } from './ui'
+import { useSkills } from './skillsContext'
+import { SKILL_BLOCKS, latest } from '../lib/skills'
 import type { Workflow } from '../lib/graph'
 
 interface Props {
@@ -163,6 +165,8 @@ function BlockProps({ node, project, provider, onUpdateBlock, onDuplicate, onDel
         <AutoTextarea minRows={2} value={d.considerations ?? ''} placeholder="Edge cases, rules, things the AI should keep in mind…" onChange={(e) => set({ considerations: e.target.value }, 'considerations')} />
       </div>
 
+      {SKILL_BLOCKS.includes(d.type) && <BlockSkills node={node} />}
+
       {(ins.length > 0 || outs.length > 0) && (
         <div>
           <Label>Connections</Label>
@@ -176,6 +180,83 @@ function BlockProps({ node, project, provider, onUpdateBlock, onDuplicate, onDel
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+/** The skills a block uses: pinned versions, updates, add / remove, save the block as a skill. */
+function BlockSkills({ node }: { node: BlockNode }) {
+  const api = useSkills()
+  const [picking, setPicking] = useState(false)
+  if (!api) return null
+  const refs = node.data.skills ?? []
+  const byId = new Map(api.library.map((k) => [k.id, k]))
+  const available = api.library.filter((k) => !refs.some((r) => r.skillId === k.id))
+  return (
+    <div>
+      <Label hint="optional">Skills</Label>
+      {refs.length === 0 && <p className="mb-2 text-[12px] leading-relaxed text-slate-500">Reusable expertise this step follows: a procedure, rules and reference files. Drag one from the library onto the block, or add it here.</p>}
+      <div className="space-y-1.5">
+        {refs.map((r) => {
+          const lib = byId.get(r.skillId)
+          const newer = lib && latest(lib).version > r.version ? latest(lib) : undefined
+          return (
+            <div key={r.skillId} className="rounded-xl border border-violet-200 bg-violet-50/50 px-2.5 py-2">
+              <div className="flex items-center gap-2">
+                <GraduationCap size={15} className="shrink-0 text-violet-600" />
+                <button onClick={() => lib && api.open(r.skillId)} disabled={!lib} className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium text-slate-800 hover:underline disabled:no-underline" title={lib ? 'Open the skill' : 'This skill is no longer in your library; the block keeps its copy'}>
+                  {r.name}
+                </button>
+                <span className="shrink-0 rounded bg-white px-1.5 text-[10.5px] font-medium text-violet-700" title="The block uses exactly this version until you update it">
+                  v{r.version}
+                </span>
+                <button onClick={() => api.detach(node.id, r.skillId)} title="Remove from this block" className="rounded p-0.5 text-slate-400 hover:bg-white hover:text-red-600">
+                  <X size={13} />
+                </button>
+              </div>
+              {newer && (
+                <button onClick={() => api.updatePin(node.id, r.skillId)} className="mt-1.5 flex items-center gap-1 text-[11.5px] font-medium text-violet-700 hover:underline">
+                  <ArrowUpCircle size={13} /> Update to v{newer.version}
+                  {newer.note ? ` (${newer.note})` : ''}
+                </button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      <div className="relative mt-2 flex flex-wrap gap-1.5">
+        <button onClick={() => setPicking((x) => !x)} disabled={!available.length} title={available.length ? 'Use a skill from your library' : 'No other skills in your library yet'} className="flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[12px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50">
+          <Plus size={13} /> Add skill
+        </button>
+        <button onClick={() => api.saveBlockAsSkill(node.id)} title="Turn this block's instructions into a reusable skill" className="flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[12px] font-medium text-slate-600 hover:bg-slate-50">
+          <GraduationCap size={13} /> Save as skill
+        </button>
+        {picking && (
+          <>
+            <div className="fixed inset-0 z-30" onClick={() => setPicking(false)} />
+            <div className="absolute left-0 top-8 z-40 max-h-64 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-pop">
+              {available.map((k) => {
+                const v = latest(k)
+                return (
+                  <button
+                    key={k.id}
+                    onClick={() => {
+                      setPicking(false)
+                      api.attach(node.id, k.id)
+                    }}
+                    className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-violet-50"
+                  >
+                    <span className="block text-[12.5px] font-medium text-slate-800">
+                      {v.title} <span className="text-[10.5px] font-normal text-slate-400">v{v.version}</span>
+                    </span>
+                    {v.description && <span className="line-clamp-2 block text-[11px] text-slate-500">{v.description}</span>}
+                  </button>
+                )
+              })}
+            </div>
+          </>
+        )}
+      </div>
     </div>
   )
 }

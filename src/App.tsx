@@ -8,6 +8,7 @@ import { useProject } from './state/useProject'
 import { appStateKey, buildKey, chatKey, readJSON, removeKey, writeJSON } from './state/projects'
 import { getWorkflows, workflowOf, type Workflow } from './lib/graph'
 import { applyActions, stripMarks } from './lib/applyActions'
+import { skillsOf } from './lib/skills'
 import { blankProject, makeBlockData, sampleProject, NODE_W } from './lib/sample'
 import { uid } from './lib/id'
 import { createProvider, getStoredKey, AI_KEY_STORAGE } from './ai'
@@ -28,6 +29,8 @@ import BuildOverlay from './components/BuildOverlay'
 import PreviewShell from './preview/PreviewShell'
 import { Modal } from './components/ui'
 import { CanvasActionsContext, type CanvasActions } from './components/canvasActions'
+import { SkillsContext } from './components/skillsContext'
+import { useSkillsHost } from './components/useSkillsHost'
 
 interface AppProps {
   projectId: string
@@ -371,6 +374,16 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
   }
   const scopeDetail = effectiveScope === 'block' && selectedBlock ? selectedBlock.data.name : effectiveScope === 'workflow' && activeWorkflow ? activeWorkflow.name : project.appName
 
+  /** The exact skill versions a block uses (pinned on the block, snapshotted in the project) */
+  const skillsFor = useCallback(
+    (blockId: string) => {
+      const n = project.nodes.find((x) => x.id === blockId)
+      return n && isBlock(n) ? skillsOf(project, n.data) : []
+    },
+    [project],
+  )
+  const skills = useSkillsHost({ project, projectId, update: store.update, provider, built, skillsFor })
+
   /* ------------------------- build ------------------------- */
   /**
    * `resume` continues a build after the user answered Claude's questions: the flowchart
@@ -637,6 +650,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           compact={isMobile}
           projectsMenu={projectsMenu}
         />
+        <SkillsContext.Provider value={skills.api}>
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           {isMobile && sheet !== 'none' && <div className="absolute inset-0 z-20 bg-slate-900/25" onClick={() => setSheet('none')} />}
           <div className={isMobile ? `absolute inset-y-0 left-0 z-30 flex shadow-pop transition-transform duration-200 ${sheet === 'blocks' ? 'translate-x-0' : '-translate-x-full'}` : 'flex'}>
@@ -666,6 +680,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
                 onEdgesChange={onEdgesChange}
                 onConnect={onConnect}
                 onDropBlock={(t, pos) => addNode(t, pos)}
+                onDropSkill={(skillId, blockId) => (blockId ? skills.attach(blockId, skillId) : skills.say('Drop the skill onto a Process, Decision or Output block.'))}
                 onNodeDragStart={store.checkpoint}
                 onPaneClick={() => {}}
                 onNodeClick={(id) => {
@@ -768,6 +783,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
             </div>
           </aside>
         </div>
+        </SkillsContext.Provider>
         {isMobile && (
           <nav className="flex shrink-0 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom,0px)]">
             {(
@@ -802,8 +818,9 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         )}
       </div>
 
-      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} ai={provider.name === 'Claude' ? provider : undefined} app={{ appName: project.appName, appInstructions: project.appInstructions, templates: project.templates }} />}
+      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} ai={provider.name === 'Claude' ? provider : undefined} app={{ appName: project.appName, appInstructions: project.appInstructions, templates: project.templates, skillsFor }} />}
 
+      {skills.dialogs}
       <AppInstructionsDialog open={instrOpen} value={project.appInstructions} onClose={() => setInstrOpen(false)} onSave={(v) => store.update((p) => ({ ...p, appInstructions: v }))} />
       <SettingsDialog
         open={settingsOpen}

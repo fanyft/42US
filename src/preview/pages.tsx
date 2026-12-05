@@ -25,6 +25,7 @@ import type { SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
 import { metaFor, type Item } from '../build/sampleData'
 import { sampleFileName } from '../build/files'
 import { firstResultPage, templateOf, uploadPage, useApp } from './state'
+import { StepList } from './StepList'
 
 /* ---------------------------- shared ---------------------------- */
 
@@ -120,7 +121,7 @@ export function OutputButtons({ wf }: { wf: SpecWorkflow }) {
 
 /** Says whether results came from the user's files or are sample data. */
 export function SourceNote({ wf }: { wf: SpecWorkflow }) {
-  const { state, go, kitFor } = useApp()
+  const { state, go, kitFor, spec } = useApp()
   const s = state[wf.id]
   const kit = kitFor(wf)
   if (s.status !== 'done') return null
@@ -146,6 +147,14 @@ export function SourceNote({ wf }: { wf: SpecWorkflow }) {
               <div className="mt-1 text-green-800/80">Claude found {s.items.length} result{s.items.length === 1 ? '' : 's'} in this run. Compare them with the list above.</div>
             </details>
           )}
+          {s.trace && s.trace.length > 0 && (
+            <details className="mt-1.5">
+              <summary className="cursor-pointer font-semibold">How these results were produced: {s.trace.filter((t) => t.status === 'done').length} step{s.trace.filter((t) => t.status === 'done').length === 1 ? '' : 's'}{s.trace.some((t) => t.skills.length) ? ', with skills' : ''}</summary>
+              <div className="text-slate-700">
+                <StepList steps={s.trace} accent={spec.accent} />
+              </div>
+            </details>
+          )}
         </span>
       </div>
     )
@@ -166,7 +175,7 @@ export function SourceNote({ wf }: { wf: SpecWorkflow }) {
 /* ---------------------------- upload ---------------------------- */
 
 export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkflow; bare?: boolean }) {
-  const { state, addFiles, removeFile, run, browse, spec, kitFor, addKitFiles, downloadSample, regenerateSamples, regenerating, canGenerate } = useApp()
+  const { state, addFiles, removeFile, run, browse, spec, kitFor, addKitFiles, downloadSample, regenerateSamples, regenerating, canGenerate, setUi } = useApp()
   const s = state[wf.id]
   const meta = metaFor(wf)
   const kit = kitFor(wf)
@@ -307,6 +316,24 @@ export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkfl
             </>
           ) : (
             'Files will be passed to the next step.'
+          )}
+          {canGenerate && wf.processes.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px]">
+              <span className="text-slate-500">Run</span>
+              {(
+                [
+                  ['steps', 'Step by step', 'Each block is its own Claude request, with its skills and the earlier steps’ results. Every step is traced.'],
+                  ['quick', 'Quick (one request)', 'All blocks in a single Claude request: faster, less detail, no step trace.'],
+                ] as const
+              ).map(([k, label, tip]) => {
+                const on = (s.ui?.runMode === 'quick' ? 'quick' : 'steps') === k
+                return (
+                  <button key={k} title={tip} onClick={() => setUi(wf.id, 'runMode', k)} className={`rounded-full border px-2.5 py-0.5 font-medium transition ${on ? 'border-transparent text-white' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`} style={on ? { background: spec.accent } : undefined}>
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
           )}
         </div>
         {s.status === 'done' && next ? (
