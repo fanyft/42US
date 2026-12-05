@@ -1,7 +1,6 @@
-import type { Project } from '../types'
 import { MockAIProvider } from './mock'
-import { SYSTEM, cleanQuestions, historyText, requestText, serialize, toAction, type RawAction } from './live'
-import type { AIAction, AIProvider, AIRequest, AIResponse, JsonOptions } from './types'
+import { SYSTEM, cleanQuestions, historyText, improvePrompt, requestText, toAction, type RawAction } from './live'
+import type { AIAction, AIProvider, AIRequest, AIResponse, ImproveRequest, JsonOptions } from './types'
 
 /**
  * Live provider for the hosted (claude.ai artifact) build. It asks Claude through
@@ -129,11 +128,11 @@ export class HostedClaudeProvider implements AIProvider {
     return this.ask(turns, false, () => this.fallback.chat(req))
   }
 
-  async improveBlock(req: { project: Project; blockId: string }): Promise<AIResponse> {
+  async improveBlock(req: ImproveRequest): Promise<AIResponse> {
     const turns: Turn[] = [
       {
         role: 'user',
-        content: `${RULES}\n\nCurrent flowchart:\n${serialize(req.project)}\n\nRequest: Improve the block with id "${req.blockId}" using a single updateBlock action. Rewrite unclear instructions, fill obvious missing details, and make it a bit more specific — but keep it short and in the user's own voice. Do not turn it into a technical specification. If one essential detail is genuinely unclear, ask one focused question in the reply.`,
+        content: `${RULES}\n\n${improvePrompt(req)}`,
       },
     ]
     return this.ask(turns, true, () => this.fallback.improveBlock(req))

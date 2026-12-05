@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import type { Project } from '../types'
 import { isBlock, isHeading } from '../types'
 import { getWorkflows } from '../lib/graph'
-import type { AIAction, AIProvider, AIRequest, AIResponse, ChatMessage, ChatQuestion, JsonOptions, NewBlockSpec } from './types'
+import type { AIAction, AIProvider, AIRequest, AIResponse, ChatMessage, ChatQuestion, ImproveRequest, JsonOptions, NewBlockSpec } from './types'
 import type { BlockType } from '../types'
 
 /**
@@ -89,7 +89,19 @@ How to respond:
 - "suggestions": 0-3 short follow-up requests the user might send next.
 - Asking first: only when a request is genuinely ambiguous in a way that would change the result (for example which workflow, what a new step should check, or where something goes), return 1-3 "questions" and no actions. Each question has 2-4 short concrete "options" and "recommended" = index of the option you recommend. If the request is clear, propose the change directly with "questions": []. When the user replies with "My answers:", carry out the request using those answers; don't ask again.
 - Templates: when the user attaches a template (an Excel workpaper or a Word/PDF audit program), read it carefully and turn it into a flowchart: Document blocks for what comes in, a Process block per procedure or tab (instructions in the template's own terms), Decision blocks where it branches, UI / Page blocks for review, and an Output block that reproduces the template: set its "format" field (Excel for .xlsx, Word for .docx, PDF for .pdf) and its "template" field to the template's exact file name. If the canvas already has blocks and the user hasn't said where the template's flowchart should go, first ask (as a question) whether to add it as a new workflow (recommended), merge it into an existing workflow (name them), or replace the canvas. To replace the canvas, include deleteBlock actions for every existing block.
-- Templates already attached to the project are listed under "templates"; refer to them by file name.`
+- Templates already attached to the project are listed under "templates"; refer to them by file name.
+- See the big picture. Besides the flowchart you may get your saved brief of each workflow (its goal, what each step does, needs and produces, gaps and assumptions), a decision log, and where the selected block sits (what feeds it and what relies on it). Use them: recommend what serves the workflow's goal, follow settled answers and rules, don't re-ask them, and don't re-propose changes the user turned down. When you change a block, check what feeds it and what relies on it, and include the follow-on edits other blocks need so the flowchart stays consistent (say so in the reply).`
+
+/** The "Improve with AI" request: the block, judged by its place in the whole workflow. */
+export function improvePrompt(req: ImproveRequest): string {
+  return `Current flowchart:\n${serialize(req.project)}${req.context ? `\n\n${req.context}` : ''}
+
+Request: Improve the block with id "${req.blockId}" using an updateBlock action. Judge it by its place in the workflow, not on its own:
+- It should do what the workflow's goal needs from it, using what the blocks before it actually provide.
+- It should produce everything the blocks after it rely on (a figure a decision tests, a list a review page shows, the content an output must contain). If a later block needs something this block doesn't produce, add it.
+- Follow the decision log; don't repeat what its skills already cover.
+Rewrite unclear instructions, fill obvious missing details and make it more specific, but keep it short and in the user's own voice; never a technical specification. Only if another block must change for this to work (for example a decision that tests a figure nobody produces), add one more updateBlock for that block and say why in the reply. In the reply, say in one or two sentences what you changed and how it fits the workflow. If one essential detail is genuinely unclear, ask one focused question in the reply.`
+}
 
 export function serialize(project: Project, req?: Pick<AIRequest, 'scope' | 'selectedId'>) {
   const workflows = getWorkflows(project)
@@ -142,7 +154,7 @@ export function historyText(m: ChatMessage): string {
 /** The request turn: current flowchart, any files attached to this message, and the request. */
 export function requestText(req: AIRequest): string {
   const files = (req.attachments ?? []).map((a) => `===== ATTACHED FILE: ${a.name} =====\n${a.text.slice(0, 60000) || '(no readable text)'}`).join('\n\n')
-  return `Current flowchart:\n${serialize(req.project, req)}${files ? `\n\nFiles attached to this message:\n${files}` : ''}\n\nRequest: ${req.message}`
+  return `Current flowchart:\n${serialize(req.project, req)}${req.context ? `\n\n${req.context}` : ''}${files ? `\n\nFiles attached to this message:\n${files}` : ''}\n\nRequest: ${req.message}`
 }
 
 export interface RawAction {
@@ -270,11 +282,11 @@ export class ClaudeAIProvider implements AIProvider {
     return this.call(history)
   }
 
-  async improveBlock(req: { project: Project; blockId: string }): Promise<AIResponse> {
+  async improveBlock(req: ImproveRequest): Promise<AIResponse> {
     return this.call([
       {
         role: 'user',
-        content: `Current flowchart:\n${serialize(req.project)}\n\nRequest: Improve the block with id "${req.blockId}" using a single updateBlock action. Rewrite unclear instructions, fill obvious missing details, and make it a bit more specific — but keep it short and in the user's own voice. Do not turn it into a technical specification. If one essential detail is genuinely unclear, ask one focused question in the reply.`,
+        content: improvePrompt(req),
       },
     ])
   }

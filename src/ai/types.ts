@@ -58,6 +58,15 @@ export interface AIRequest {
   history: ChatMessage[]
   /** Files attached to this message (text extracted) */
   attachments?: { name: string; text: string }[]
+  /** The saved brief, decision log and the selected block's surroundings (see lib/knowledge) */
+  context?: string
+}
+
+/** Asking for a better version of one block */
+export interface ImproveRequest {
+  project: Project
+  blockId: string
+  context?: string
 }
 
 export interface AIResponse {
@@ -76,7 +85,7 @@ export interface AIProvider {
   readonly name: string
   readonly live: boolean
   chat(req: AIRequest): Promise<AIResponse>
-  improveBlock(req: { project: Project; blockId: string }): Promise<AIResponse>
+  improveBlock(req: ImproveRequest): Promise<AIResponse>
   /** Free-form JSON task (app design, analysing uploaded files). Absent when no live model is connected. */
   json?<T>(prompt: string, opts?: JsonOptions): Promise<T>
 }

@@ -24,6 +24,10 @@ interface Props {
   onApplyProposal: (p: Proposal) => void
   onSelect: (id: string) => void
   onOpenInstructions: () => void
+  /** The saved brief, decision log and the block's surroundings, for "Improve with AI" */
+  improveContext?: (blockId: string) => string | undefined
+  /** Records an accepted or discarded suggestion in the decision log */
+  onLogSuggestion?: (kind: 'accepted' | 'rejected', proposal: Proposal) => void
 }
 
 export default function PropertiesPanel(p: Props) {
@@ -33,7 +37,7 @@ export default function PropertiesPanel(p: Props) {
   return <Overview {...p} />
 }
 
-function BlockProps({ node, project, provider, onUpdateBlock, onDuplicate, onDelete, onApplyProposal, onSelect }: Props & { node: BlockNode }) {
+function BlockProps({ node, project, provider, onUpdateBlock, onDuplicate, onDelete, onApplyProposal, onSelect, improveContext, onLogSuggestion }: Props & { node: BlockNode }) {
   const def = BLOCKS[node.data.type]
   const Icon = def.icon
   const [improving, setImproving] = useState(false)
@@ -46,7 +50,7 @@ function BlockProps({ node, project, provider, onUpdateBlock, onDuplicate, onDel
     setImproving(true)
     setResult(null)
     try {
-      setResult(await provider.improveBlock({ project, blockId: node.id }))
+      setResult(await provider.improveBlock({ project, blockId: node.id, context: improveContext?.(node.id) }))
     } catch (e) {
       setResult({ text: `The AI could not respond: ${(e as Error).message}` })
     } finally {
@@ -57,7 +61,9 @@ function BlockProps({ node, project, provider, onUpdateBlock, onDuplicate, onDel
   const byId = new Map(project.nodes.filter(isBlock).map((n) => [n.id, n]))
   const ins = project.edges.filter((e) => e.target === node.id && byId.has(e.source))
   const outs = project.edges.filter((e) => e.source === node.id && byId.has(e.target))
-  const change = result?.proposal?.actions.find((a) => a.kind === 'updateBlock')
+  const change = result?.proposal?.actions.find((a) => a.kind === 'updateBlock' && a.id === node.id) ?? result?.proposal?.actions.find((a) => a.kind === 'updateBlock')
+  // follow-on changes Claude proposes to other blocks so the workflow stays consistent
+  const others = (result?.proposal?.actions ?? []).filter((a): a is Extract<typeof a, { kind: 'updateBlock' }> => a.kind === 'updateBlock' && a !== change)
 
   return (
     <div className="animate-fade-in space-y-5 p-4">
@@ -111,17 +117,36 @@ function BlockProps({ node, project, provider, onUpdateBlock, onDuplicate, onDel
                   Object.entries(change.changes.fields).map(([k, v]) => (
                     <Diff key={k} label={def.fields.find((f) => f.key === k)?.label ?? k} before={d.fields[k] ?? ''} after={v} />
                   ))}
+                {others.map((o) => {
+                  const other = byId.get(o.id)
+                  if (!other) return null
+                  return (
+                    <div key={o.id} className="rounded-lg border border-amber-200 bg-amber-50/50 p-2">
+                      <div className="mb-1 text-[11px] font-semibold text-amber-800">Also changes “{other.data.name}” so the workflow stays consistent</div>
+                      {o.changes.instructions !== undefined && <Diff label="Instructions" before={other.data.instructions} after={o.changes.instructions} />}
+                      {o.changes.considerations !== undefined && <Diff label="Considerations" before={other.data.considerations ?? ''} after={o.changes.considerations} />}
+                      {o.changes.fields && Object.entries(o.changes.fields).map(([k, v]) => <Diff key={k} label={BLOCKS[other.data.type].fields.find((f) => f.key === k)?.label ?? k} before={other.data.fields[k] ?? ''} after={v} />)}
+                    </div>
+                  )
+                })}
                 <div className="flex gap-2 pt-1">
                   <button
                     onClick={() => {
                       onApplyProposal(result.proposal!)
+                      onLogSuggestion?.('accepted', result.proposal!)
                       setResult(null)
                     }}
                     className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-indigo-700"
                   >
                     <Check size={14} /> Apply
                   </button>
-                  <button onClick={() => setResult(null)} className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium text-slate-600 hover:bg-slate-100">
+                  <button
+                    onClick={() => {
+                      onLogSuggestion?.('rejected', result.proposal!)
+                      setResult(null)
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium text-slate-600 hover:bg-slate-100"
+                  >
                     <X size={14} /> Discard
                   </button>
                 </div>

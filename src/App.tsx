@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { addEdge, useReactFlow, type Connection, type EdgeChangeset, type NodeChangeset } from '@xyflow/react'
-import { Blocks, ChevronDown, Network, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { Blocks, BookOpen, ChevronDown, Network, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { useIsMobile } from './lib/useIsMobile'
 import type { AppEdge, AppNode, BlockNode, BlockType, HeadingNode, Project } from './types'
 import { isBlock } from './types'
@@ -31,6 +31,9 @@ import { Modal } from './components/ui'
 import { CanvasActionsContext, type CanvasActions } from './components/canvasActions'
 import { SkillsContext } from './components/skillsContext'
 import { useSkillsHost } from './components/useSkillsHost'
+import BriefPanel from './components/BriefPanel'
+import { useKnowledge } from './state/useKnowledge'
+import { addDecisions, aiContext, allBriefStatus, correctionsText, describeActions, matchBrief, mergeBriefs, withDecisions, type DecisionEntry } from './lib/knowledge'
 
 interface AppProps {
   projectId: string
@@ -44,11 +47,15 @@ interface AppProps {
 export default function App({ projectId, projectsMenu, onSaved, startWithAI }: AppProps) {
   const store = useProject(projectId, onSaved)
   const { project } = store
+  const { k: knowledge, ref: knowRef, update: updateKnow } = useKnowledge(projectId)
+  /** The project as builds and runs see it: answers and rules from the decision log are part of the instructions */
+  const effective = useMemo(() => withDecisions(project, knowledge.decisions), [project, knowledge.decisions])
+  const logDecisions = useCallback((entries: Omit<DecisionEntry, 'id' | 'at'>[]) => updateKnow((k) => addDecisions(k, entries)), [updateKnow])
   const rf = useReactFlow<AppNode, AppEdge>()
   const canvasWrap = useRef<HTMLDivElement>(null)
 
   const [view, setView] = useState<'builder' | 'preview'>('builder')
-  const [tab, setTab] = useState<'properties' | 'assistant'>('properties')
+  const [tab, setTab] = useState<'properties' | 'assistant' | 'brief'>('properties')
   const [scope, setScope] = useState<Scope>('app')
   const [messages, setMessages] = useState<ChatMessage[]>(() => readJSON<ChatMessage[]>(chatKey(projectId)) ?? [])
   const [busy, setBusy] = useState(false)
@@ -129,7 +136,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
   const workflows = useMemo(() => getWorkflows(project), [project])
   const activeWorkflow = useMemo(() => workflowOf(selectedNode?.id, project), [selectedNode?.id, project])
   const effectiveScope: Scope = scope === 'block' && !selectedBlock ? (activeWorkflow ? 'workflow' : 'app') : scope === 'workflow' && !activeWorkflow ? 'app' : scope
-  const stale = !!built && built.fingerprint !== fingerprint(project)
+  const stale = !!built && built.fingerprint !== fingerprint(effective)
 
   // Follow selection: block selected → block scope + properties tab
   const lastSel = useRef<string | undefined>(undefined)
@@ -283,6 +290,46 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     [project, store, rf, isMobile],
   )
 
+  /** What the user said to the assistant recently (part of the brief for builds) */
+  const userNotes = () =>
+    messages
+      .filter((m) => m.role === 'user')
+      .slice(-12)
+      .map((m) => m.text.slice(0, 400))
+
+  /** The saved brief, decision log and (for a block) its surroundings, for an AI request */
+  const contextFor = (p: Project, scope: Scope, selectedId?: string) => aiContext(p, knowRef.current, { scope, selectedId, skillsFor }) || undefined
+
+  /* ----------------------- Claude's brief ----------------------- */
+  const [briefBusy, setBriefBusy] = useState<string[] | null>(null)
+  const [briefError, setBriefError] = useState<string | null>(null)
+  const briefStatuses = useMemo(() => allBriefStatus(project, knowledge.briefs), [project, knowledge.briefs])
+  const canBrief = provider.name === 'Claude' && !!provider.json
+  /** Claude re-reads the given workflows (one request) and its brief of them is replaced. */
+  const refreshBrief = async (workflowIds?: string[]) => {
+    if (!canBrief || briefBusy) return
+    const clean = withDecisions(stripMarks(project), knowRef.current.decisions)
+    const only = workflowIds ? new Set(workflowIds) : undefined
+    setBriefBusy(workflowIds && workflowIds.length < briefStatuses.length ? workflowIds : ['all'])
+    setBriefError(null)
+    try {
+      const analysis = await analyzeFlow(provider, clean, compileApp(clean, messages), userNotes(), only, correctionsText(clean, knowRef.current.briefs, only) || undefined)
+      updateKnow((k) => ({ ...k, briefs: mergeBriefs(clean, k.briefs, analysis.workflows) }))
+    } catch (e) {
+      setBriefError(`Claude couldn’t update the brief: ${(e as Error).message}`)
+    } finally {
+      setBriefBusy(null)
+    }
+  }
+  const correctBrief = (workflowId: string, text: string) => {
+    const w = workflows.find((x) => x.id === workflowId)
+    if (!w) return
+    updateKnow((k) => {
+      const b = matchBrief(k.briefs, w)
+      return b ? { ...k, briefs: k.briefs.map((x) => (x === b ? { ...x, corrections: text.trim() || undefined } : x)) } : k
+    })
+  }
+
   const send = async (rawText: string, files: File[] = []) => {
     if (preview) setPreview(null)
     const scopeLabel = scopeTitle()
@@ -311,6 +358,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         selectedId: selectedBlock?.id ?? selectedNode?.id,
         history,
         attachments: readable.map((a) => ({ name: a.name, text: a.text })),
+        context: contextFor(projectForAI, effectiveScope, selectedBlock?.id ?? selectedNode?.id),
       })
       const asking = !!res.questions?.length && !res.proposal
       setMessages((m) => [
@@ -336,6 +384,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
   const answerChat = (messageId: string, answers: { question: string; answer: string }[]) => {
     if (!answers.length) return
     setMessages((m) => m.map((x) => (x.id === messageId ? { ...x, answered: true } : x)))
+    logDecisions(answers.map((a) => ({ kind: 'answer' as const, text: `${a.question} → ${a.answer}`, source: 'assistant' as const })))
     void send(`My answers:\n${answers.map((a) => `- ${a.question} → ${a.answer}`).join('\n')}`)
   }
 
@@ -349,11 +398,14 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     setTimeout(() => (askingAI.current = false), 250)
     applyProposal(msg.proposal)
     setStatus(id, 'applied')
+    logDecisions([{ kind: 'accepted', text: msg.proposal.summary, detail: describeActions(project, msg.proposal.actions), source: 'assistant' }])
     if (isMobile) setSheet('none')
   }
   const onCancel = (id: string) => {
     if (preview?.msgId === id) setPreview(null)
     setStatus(id, 'cancelled')
+    const msg = messages.find((m) => m.id === id)
+    if (msg?.proposal) logDecisions([{ kind: 'rejected', text: msg.proposal.summary, detail: describeActions(project, msg.proposal.actions), source: 'assistant' }])
   }
   const onPreview = (id: string) => {
     if (preview?.msgId === id) return setPreview(null)
@@ -382,7 +434,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     },
     [project],
   )
-  const skills = useSkillsHost({ project, projectId, update: store.update, provider, built, skillsFor })
+  const skills = useSkillsHost({ project: effective, projectId, update: store.update, provider, built, skillsFor })
 
   /* ------------------------- build ------------------------- */
   /**
@@ -404,7 +456,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       return
     }
     const base = resume?.project ?? project
-    const clean = instructionsOverride !== undefined ? { ...stripMarks(base), appInstructions: instructionsOverride } : stripMarks(base)
+    const clean = withDecisions(instructionsOverride !== undefined ? { ...stripMarks(base), appInstructions: instructionsOverride } : stripMarks(base), knowRef.current.decisions)
     const ai = provider.name === 'Claude' && provider.json ? provider : undefined
     let spec: AppSpec
     let buildMode: 'build' | 'update' | 'rebuild'
@@ -447,10 +499,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     continueBuild.current = null
     if (!needsAI) return
     // What the user said to the assistant is part of the brief
-    const chatNotes = messages
-      .filter((m) => m.role === 'user')
-      .slice(-12)
-      .map((m) => m.text.slice(0, 400))
+    const chatNotes = userNotes()
     const patch = (p: Partial<NonNullable<typeof building>>) => seq === buildSeq.current && setBuilding((b) => (b ? { ...b, ...p, times: { ...b.times, ...p.times } } : b))
     const secsSince = (t: number) => Math.round((Date.now() - t) / 1000)
     const times: { analyze?: number; design?: number; review?: number; sample?: number } = { analyze: resume?.analyzeSecs }
@@ -509,9 +558,11 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       return
     }
     // Pass 1: study the flowchart and raise questions before designing anything
-    analyzeFlow(ai!, clean, spec, chatNotes, redesign)
+    analyzeFlow(ai!, clean, spec, chatNotes, redesign, correctionsText(clean, knowRef.current.briefs, redesign) || undefined)
       .then((analysis) => {
         if (seq !== buildSeq.current) return
+        // Keep Claude's understanding: every later AI request reads it
+        updateKnow((k) => ({ ...k, briefs: mergeBriefs(clean, k.briefs, analysis.workflows) }))
         times.analyze = secsSince(startedAt)
         if (analysis.questions.length) {
           continueBuild.current = () => void designAndReview(analysis)
@@ -535,11 +586,9 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     const b = building
     if (!answers.length || !b?.analysis) return
     const seq = buildSeq.current
-    const head = 'Decisions made before building:'
-    const lines = answers.map((a) => `- ${a.question} → ${a.answer}`).join('\n')
-    const current = project.appInstructions.trim()
-    const instructions = current.includes(head) ? `${current}\n${lines}` : `${current}${current ? '\n\n' : ''}${head}\n${lines}`
-    let next: Project = { ...stripMarks(project), appInstructions: instructions }
+    // The answers go in the decision log: builds, runs and every AI request follow them, and they're never asked again
+    logDecisions(answers.map((a) => ({ kind: 'answer' as const, text: `${a.question} → ${a.answer}`, source: 'build' as const })))
+    let next: Project = stripMarks(project)
     let analysis = b.analysis
     const round = b.round ?? 1
     let changes: string[] = [...(b.answerChanges ?? [])]
@@ -549,10 +598,11 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     const ai = provider.json ? provider : undefined
     if (ai) {
       try {
-        const r = await applyAnswers(ai, next, b.analysis, answers, round)
+        const r = await applyAnswers(ai, withDecisions(next, knowRef.current.decisions), b.analysis, answers, round)
         const res = applyActions(next, r.actions)
         next = res.project
         analysis = r.analysis
+        updateKnow((k) => ({ ...k, briefs: mergeBriefs(next, k.briefs, r.analysis.workflows) }))
         changes = [...changes, ...(r.changes.length ? r.changes : r.actions.length ? [`${r.actions.length} change${r.actions.length === 1 ? '' : 's'} to the flowchart`] : [])]
         followUps = r.questions
       } catch (e) {
@@ -724,6 +774,10 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
                 AI Assistant
                 {messages.some((m) => m.status === 'pending') && <span className="ml-1 h-1.5 w-1.5 rounded-full bg-indigo-500" />}
               </TabBtn>
+              <TabBtn active={tab === 'brief'} onClick={() => setTab('brief')} icon={<BookOpen size={14} />}>
+                Brief
+                {briefStatuses.some((x) => x.state === 'stale') && <span className="ml-1 h-1.5 w-1.5 rounded-full bg-amber-500" title="The flowchart changed since Claude’s brief was written" />}
+              </TabBtn>
               {isMobile && (
                 <button onClick={() => setSheet('none')} className="ml-auto mb-1.5 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" aria-label="Show canvas">
                   <ChevronDown size={18} />
@@ -731,7 +785,26 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
               )}
             </div>
             <div className="min-h-0 flex-1">
-              {tab === 'properties' ? (
+              {tab === 'brief' ? (
+                <div className="scroll-thin h-full overflow-y-auto">
+                  <BriefPanel
+                    statuses={briefStatuses}
+                    knowledge={knowledge}
+                    canAI={canBrief}
+                    refreshing={briefBusy}
+                    error={briefError}
+                    onRefresh={(ids) => void refreshBrief(ids)}
+                    onCorrect={correctBrief}
+                    onRemoveDecision={(id) => updateKnow((k) => ({ ...k, decisions: k.decisions.filter((d) => d.id !== id) }))}
+                    onAddRule={(text) => logDecisions([{ kind: 'rule', text, source: 'user' }])}
+                    onFocusWorkflow={(id) => {
+                      const w = workflows.find((x) => x.id === id)
+                      if (w) focusWorkflow(w)
+                      if (isMobile) setSheet('none')
+                    }}
+                  />
+                </div>
+              ) : tab === 'properties' ? (
                 <div className="scroll-thin h-full overflow-y-auto">
                   <PropertiesPanel
                     project={project}
@@ -750,6 +823,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
                     onApplyProposal={applyProposal}
                     onSelect={selectNode}
                     onOpenInstructions={() => setInstrOpen(true)}
+                    improveContext={(id) => contextFor(project, 'block', id)}
+                    onLogSuggestion={(kind, p) => logDecisions([{ kind, text: p.summary, detail: describeActions(project, p.actions), source: 'improve' }])}
                   />
                 </div>
               ) : (
@@ -792,6 +867,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
                 ['canvas', 'Canvas', Network],
                 ['properties', 'Properties', SlidersHorizontal],
                 ['assistant', 'AI', Sparkles],
+                ['brief', 'Brief', BookOpen],
               ] as const
             ).map(([key, label, Icon]) => {
               const active =
@@ -818,7 +894,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         )}
       </div>
 
-      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} ai={provider.name === 'Claude' ? provider : undefined} app={{ appName: project.appName, appInstructions: project.appInstructions, templates: project.templates, skillsFor }} />}
+      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} ai={provider.name === 'Claude' ? provider : undefined} app={{ appName: project.appName, appInstructions: effective.appInstructions, templates: project.templates, skillsFor }} />}
 
       {skills.dialogs}
       <AppInstructionsDialog open={instrOpen} value={project.appInstructions} onClose={() => setInstrOpen(false)} onSave={(v) => store.update((p) => ({ ...p, appInstructions: v }))} />

@@ -263,7 +263,7 @@ export interface FlowAnalysis {
 }
 
 /** Pass 1: Claude studies the flowchart before designing anything, and raises questions. */
-export async function analyzeFlow(ai: AIProvider, project: Project, spec: AppSpec, chatNotes: string[], onlyIds?: Set<string>): Promise<FlowAnalysis> {
+export async function analyzeFlow(ai: AIProvider, project: Project, spec: AppSpec, chatNotes: string[], onlyIds?: Set<string>, corrections?: string): Promise<FlowAnalysis> {
   if (!ai.json) throw new Error('No AI connected')
   const targets = spec.workflows.filter((w) => !onlyIds || onlyIds.has(w.id))
   const prompt = `You are a senior developer about to build a working business application from a flowchart a business user drew. Before designing anything, study the flowchart carefully and write down your understanding of what the application must do. Think it through step by step: what each block requires, what data flows between blocks, how decisions are evaluated, what each output must contain, and where the flowchart is incomplete or contradictory.
@@ -271,6 +271,7 @@ export async function analyzeFlow(ai: AIProvider, project: Project, spec: AppSpe
 Application: ${project.appName}
 Overall instructions from the user: ${project.appInstructions || '(none)'}
 ${chatNotes.length ? `\nThings the user said while designing (most recent last):\n${chatNotes.map((m) => `- ${m}`).join('\n')}\n` : ''}${(project.templates ?? []).length ? `\nTemplates the user attached:\n${(project.templates ?? []).map((t) => `----- ${t.name} -----\n${t.text.slice(0, 8000)}`).join('\n')}\n` : ''}
+${corrections ? `\nThe user corrected your earlier understanding of these workflows (follow these):\n${corrections}\n` : ''}
 ${targets.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}`).join('\n\n')}
 
 For each workflow report:

@@ -31,6 +31,8 @@ export const projectKey = (id: string) => `flowbuild.p.${id}`
 export const chatKey = (id: string) => `flowbuild.chat.${id}`
 export const buildKey = (id: string) => `flowbuild.build.${id}`
 export const appStateKey = (id: string) => `flowbuild.appstate.${id}`
+/** Claude's saved brief and the decision log (lib/knowledge) */
+export const knowledgeKey = (id: string) => `flowbuild.knowledge.${id}`
 
 export function readJSON<T>(key: string): T | null {
   try {
@@ -116,6 +118,8 @@ export function duplicateProject(ix: Index, id: string): Index {
   saveProject(nid, { ...src, appName: name })
   const chat = readJSON<unknown[]>(chatKey(id))
   if (chat) writeJSON(chatKey(nid), chat)
+  const know = readJSON<unknown>(knowledgeKey(id))
+  if (know) writeJSON(knowledgeKey(nid), know)
   const now = Date.now()
   const next: Index = { activeId: nid, list: [{ id: nid, name, createdAt: now, updatedAt: now }, ...ix.list] }
   saveIndex(next)
@@ -127,6 +131,7 @@ export function deleteProject(ix: Index, id: string): Index {
   removeKey(chatKey(id))
   removeKey(buildKey(id))
   removeKey(appStateKey(id))
+  removeKey(knowledgeKey(id))
   memory.delete(id)
   const list = ix.list.filter((m) => m.id !== id)
   if (!list.length) return createProject({ activeId: '', list: [] }, 'blank')
