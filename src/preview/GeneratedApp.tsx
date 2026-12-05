@@ -28,12 +28,12 @@ import {
 import { describeChange, type AppSpec, type PageKind, type SpecBlock, type SpecChange, type SpecPage, type SpecWorkflow } from '../build/spec'
 import type { Item } from '../build/sampleData'
 import { readJSON, writeJSON } from '../state/projects'
-import { metaFor, generateItems } from '../build/sampleData'
+import { countOf, metaFor, generateItems, wordsFor } from '../build/sampleData'
 import { buildFromDoc, buildOutput, download, sampleFileName, sampleInputToFile } from '../build/files'
-import { runSteps, type StepTrace } from '../build/steps'
+import { gradeAgainstKey, runSteps, type StepTrace } from '../build/steps'
 import { StepList } from './StepList'
 import type { SkillVersion } from '../lib/skills'
-import { analyzeFiles, generateOutputDoc, generateSampleInputs, type OutputDoc, type SampleKit } from '../build/design'
+import { skillsBrief, analyzeFiles, generateOutputDoc, generateSampleInputs, type OutputDoc, type SampleKit } from '../build/design'
 import { extractText } from '../build/fileText'
 import type { AIProvider } from '../ai/types'
 import { AppContext, firstResultPage, outputsOnPage, uploadPage, useApp as useAppCtx, type AppCtx, type Route, type WfState } from './state'
@@ -264,6 +264,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       try {
         const out = await generateSampleInputs(ai, app ?? { appName: spec.name, appInstructions: '' }, { ...spec, workflows: [wf] }, undefined, undefined, (msg) =>
           setRegenerating((r) => (r[wf.id] ? { ...r, [wf.id]: msg } : r)),
+          skillsBrief([wf], app?.skillsFor),
         )
         const kit = out.workflows[0].sampleKit
         if (kit) {
@@ -288,7 +289,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       const real = names.map((n) => objs.get(n) ?? kitFile(wf, n)).filter((f): f is File => !!f)
       const live = !!ai?.json && real.length > 0
       const startedAt = Date.now()
-      patch(wfId, (s) => ({ ...s, status: 'running', generated: {}, docs: {}, files: s.files.length ? s.files : metaFor(wf).fileNames }))
+      patch(wfId, (s) => ({ ...s, status: 'running', generated: {}, docs: {}, grade: undefined, files: s.files.length ? s.files : metaFor(wf).fileNames }))
       setModal({ kind: 'run', wf, live, phase: live ? 'reading' : 'finished', startedAt })
 
       if (!live) {
@@ -346,6 +347,14 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
           decisionPath: decisionTexts.length ? decisionTexts.join(' · ') : undefined,
           docPreview: firstDoc ? { name: firstDoc.name, text: firstDoc.text.slice(0, 12000) } : undefined,
         }))
+        // A run on Claude's sample files is a test: score it against their answer key
+        const kit = kitOf(wf, stateRef.current[wfId])
+        if (ai?.json && kit?.expected.length && names.length && names.every((n) => kitNames(kit).includes(n))) {
+          patch(wfId, (s) => ({ ...s, grade: { status: 'checking' } }))
+          gradeAgainstKey(ai, kit.expected, r.items)
+            .then((result) => patch(wfId, (s) => (s.runAt && s.grade?.status === 'checking' ? { ...s, grade: { status: 'done', result } } : s)))
+            .catch((e: Error) => patch(wfId, (s) => ({ ...s, grade: { status: 'error', error: e.message } })))
+        }
         setModal((m) =>
           m && m.kind === 'run' && m.wf.id === wfId
             ? { ...m, phase: 'finished', outcome: { source: 'files', count: r.items.length, decisions: decisionTexts, note: r.missing.length ? `Missing: ${r.missing.join(', ')}` : undefined, target: routeAfterRun(wf, chosen.map((c) => ({ targetId: c.path?.targetId }))) } }
@@ -797,7 +806,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
         <div>
           <div className="mb-1 text-[11.5px] font-medium text-slate-500">Message</div>
           <textarea
-            defaultValue={`Hi team,\n\nAttached is the ${modal.wf.outputs[0]?.name ?? 'report'} from ${modal.wf.name}. ${ctx.state[modal.wf.id].items.filter((i) => i.status === 'approved').length} item(s) were approved during review.\n\nThanks,\nAlex`}
+            defaultValue={`Hi team,\n\nAttached is the ${modal.wf.outputs[0]?.name ?? 'report'} from ${modal.wf.name}. ${(() => { const it = ctx.state[modal.wf.id].items; const w = wordsFor(modal.wf); return `Of ${countOf(it.length, w.one, w.many)}, ${it.filter((i) => i.status === 'approved').length} ${w.approved.toLowerCase()} and ${it.filter((i) => i.status === 'dismissed').length} ${w.rejected.toLowerCase()} during review.` })()}\n\nThanks,\nAlex`}
             rows={6}
             className="w-full rounded-lg border border-slate-200 p-2.5 focus:outline-none focus:ring-2"
           />

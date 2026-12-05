@@ -308,7 +308,7 @@ export function blockNeighbourhood(project: Project, blockId: string, opts: { sk
   if (opts.skills?.length)
     lines.push(
       `Skills attached to this block (it follows them when the app runs; don't copy their content into the block, and don't contradict them):\n${opts.skills
-        .map((s) => `- “${s.title}” v${s.version}: ${s.description}\n  ${short(s.instructions.replace(/\s+/g, ' '), 600)}`)
+        .map((s) => `- “${s.title}” v${s.version}: ${s.description}\n${s.instructions.slice(0, 8000)}${s.files.map((f) => `\n  --- Reference: ${f.name} ---\n${f.text.slice(0, Math.floor(8000 / s.files.length))}`).join('')}`)
         .join('\n')}`,
     )
   return lines.join('\n')

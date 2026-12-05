@@ -25,6 +25,39 @@ export interface DomainMeta {
   columns: { key: string; label: string; align?: 'right' }[]
 }
 
+/** A workflow's result words: the noun in singular and plural, and the reviewer's two decisions. */
+export interface Words {
+  one: string
+  many: string
+  approve: string
+  approved: string
+  reject: string
+  rejected: string
+}
+
+/** "breach" → "breaches", "policy" → "policies", "result" → "results" (last word only). */
+export function plural(noun: string): string {
+  return noun.replace(/(\w+)$/, (w) =>
+    /(s|x|z|ch|sh)$/i.test(w) ? `${w}es` : /[^aeiou]y$/i.test(w) ? `${w.slice(0, -1)}ies` : `${w}s`,
+  )
+}
+
+/** "1 breach", "7 breaches" */
+export const countOf = (n: number, one: string, many = plural(one)) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
+
+export function wordsFor(wf: SpecWorkflow): Words {
+  const one = metaFor(wf).itemNoun
+  const l = wf.design?.actionLabels
+  return {
+    one,
+    many: wf.design?.itemNounPlural || plural(one),
+    approve: l?.approve ?? 'Approve',
+    approved: l?.approved ?? 'Approved',
+    reject: l?.reject ?? 'Reject',
+    rejected: l?.rejected ?? 'Rejected',
+  }
+}
+
 export const DOMAIN_META: Record<Domain, DomainMeta> = {
   fs: {
     fileNames: ['Northwind_FY2026_Draft_FS.pdf'],

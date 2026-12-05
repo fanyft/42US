@@ -1,4 +1,4 @@
-import type { StepTrace } from '../build/steps'
+import type { GradeResult, StepTrace } from '../build/steps'
 import type { OutputDoc, SampleKit } from '../build/design'
 import { createContext, useContext } from 'react'
 import type { AppSpec, SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
@@ -32,6 +32,8 @@ export interface WfState {
   sampleKit?: SampleKit
   /** What each step did on the last step-by-step run */
   trace?: StepTrace[]
+  /** The last run on Claude's sample files, checked against their answer key */
+  grade?: { status: 'checking' | 'done' | 'error'; result?: GradeResult; error?: string }
 }
 
 /** Built-in subject templates only apply when neither Claude's design nor real files drive the results. */

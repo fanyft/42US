@@ -22,10 +22,11 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
-import { metaFor, type Item } from '../build/sampleData'
+import { countOf, metaFor, wordsFor, type Item, type Words } from '../build/sampleData'
 import { sampleFileName } from '../build/files'
 import { firstResultPage, templateOf, uploadPage, useApp } from './state'
 import { StepList } from './StepList'
+import { sumOnce } from './sections'
 
 /* ---------------------------- shared ---------------------------- */
 
@@ -57,17 +58,17 @@ export function Btn({ children, onClick, primary, disabled, small }: { children:
 
 const sevColor = { high: '#dc2626', medium: '#d97706', low: '#64748b' }
 
-export function StatusBadge({ status }: { status: Item['status'] }) {
+export function StatusBadge({ status, words }: { status: Item['status']; words?: Pick<Words, 'approved' | 'rejected'> }) {
   if (status === 'approved')
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-semibold text-green-700">
-        <CheckCircle2 size={11} /> Approved
+        <CheckCircle2 size={11} /> {words?.approved ?? 'Approved'}
       </span>
     )
   if (status === 'dismissed')
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-500">
-        <XCircle size={11} /> Dismissed
+      <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+        <XCircle size={11} /> {words?.rejected ?? 'Rejected'}
       </span>
     )
   return (
@@ -144,8 +145,33 @@ export function SourceNote({ wf }: { wf: SpecWorkflow }) {
                   </li>
                 ))}
               </ul>
-              <div className="mt-1 text-green-800/80">Claude found {s.items.length} result{s.items.length === 1 ? '' : 's'} in this run. Compare them with the list above.</div>
             </details>
+          )}
+          {s.grade && (
+            <div className="mt-1.5">
+              {s.grade.status === 'checking' && (
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <Loader2 size={13} className="animate-spin" /> Checking these results against the answer key…
+                </span>
+              )}
+              {s.grade.status === 'error' && <span className="text-amber-800">Couldn’t check against the answer key ({s.grade.error}).</span>}
+              {s.grade.status === 'done' && s.grade.result && (
+                <details>
+                  <summary className="cursor-pointer font-semibold">
+                    Score: found {s.grade.result.score} of {kit?.expected.length ?? s.grade.result.found.length} planted issues
+                    {s.grade.result.extra ? `, plus ${s.grade.result.extra} result${s.grade.result.extra === 1 ? '' : 's'} not in the answer key` : ''}
+                  </summary>
+                  <ul className="mt-1 space-y-0.5">
+                    {s.grade.result.found.map((f, i) => (
+                      <li key={i} className={f.found ? '' : 'text-red-700'}>
+                        {f.found ? '✓' : '✗'} <b className="font-medium">{f.title}</b>
+                        {f.evidence ? `: ${f.evidence}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
           )}
           {s.trace && s.trace.length > 0 && (
             <details className="mt-1.5">
@@ -367,6 +393,7 @@ export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf
   const { state, setItemStatus, editItem, spec } = useApp()
   const s = state[wf.id]
   const meta = metaFor(wf)
+  const words = wordsFor(wf)
   const [filter, setFilter] = useState<string>('All')
   const [active, setActive] = useState<string | undefined>()
   const [editing, setEditing] = useState<string | undefined>()
@@ -409,8 +436,8 @@ export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf
             <div className="mb-3 grid grid-cols-3 gap-2">
               {[
                 ['Open', counts.open, '#b45309'],
-                ['Approved', counts.approved, '#15803d'],
-                ['Dismissed', counts.dismissed, '#64748b'],
+                [words.approved, counts.approved, '#15803d'],
+                [words.rejected, counts.dismissed, '#b91c1c'],
               ].map(([k, v, c]) => (
                 <div key={k as string} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5">
                   <div className="text-[20px] font-semibold" style={{ color: c as string }}>
@@ -480,17 +507,17 @@ export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf
                         </>
                       )}
                     </div>
-                    <StatusBadge status={it.status} />
+                    <StatusBadge status={it.status} words={words} />
                   </div>
                   {editing !== it.id && (
                     <div className="mt-2.5 flex gap-1.5 pl-[18px]">
                       {it.status === 'open' ? (
                         <>
                           <Btn small primary onClick={() => setItemStatus(wf.id, it.id, 'approved')}>
-                            <Check size={13} /> Approve
+                            <Check size={13} /> {words.approve}
                           </Btn>
                           <Btn small onClick={() => setItemStatus(wf.id, it.id, 'dismissed')}>
-                            <X size={13} /> Dismiss
+                            <X size={13} /> {words.reject}
                           </Btn>
                         </>
                       ) : (
@@ -505,13 +532,13 @@ export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf
                           setEditing(it.id)
                         }}
                       >
-                        <Pencil size={12} /> {dom === 'tb' ? 'Explain' : 'Edit'}
+                        <Pencil size={12} /> {it.note ? 'Edit note' : 'Add note'}
                       </Btn>
                     </div>
                   )}
                 </div>
               ))}
-              {!shown.length && <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-[13px] text-slate-500">No {meta.itemNoun}s in this view.</div>}
+              {!shown.length && <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-[13px] text-slate-500">No {words.many} in this view.</div>}
             </div>
           </div>
         </div>
@@ -664,7 +691,6 @@ export function DocumentViewer({ items, activeId, onPick, dom, doc }: { wf: Spec
 export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) {
   const { state, spec } = useApp()
   const s = state[wf.id]
-  const meta = metaFor(wf)
   const dom = templateOf(wf, s)
   const flagged = dom === 'generic' ? s.items.filter((i) => i.severity !== 'low') : s.items.filter((i) => i.category !== 'Within threshold' && i.category !== 'Ready' && i.category !== 'Informational')
   const bars = useMemo(() => {
@@ -689,7 +715,7 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {[
               ['Files processed', s.files.length],
-              [dom === 'tb' ? 'Accounts analyzed' : `${meta.itemNoun[0].toUpperCase()}${meta.itemNoun.slice(1)}s`, s.items.length],
+              [dom === 'tb' ? 'Accounts analyzed' : `${wordsFor(wf).many[0].toUpperCase()}${wordsFor(wf).many.slice(1)}`, s.items.length],
               [`Flagged`, flagged.length],
               ['Resolved', flagged.filter((i) => i.status !== 'open').length],
             ].map(([k, v]) => (
@@ -701,7 +727,7 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
           </div>
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
-              <div className="text-[13.5px] font-semibold text-slate-800">{dom === 'tb' ? 'Largest movements vs prior year' : `${meta.itemNoun[0].toUpperCase()}${meta.itemNoun.slice(1)}s by type`}</div>
+              <div className="text-[13.5px] font-semibold text-slate-800">{dom === 'tb' ? 'Largest movements vs prior year' : `${wordsFor(wf).many[0].toUpperCase()}${wordsFor(wf).many.slice(1)} by type`}</div>
               <div className="mt-4 space-y-2.5">
                 {bars.map((b) => (
                   <div key={b.label} className="group" title={`${b.label}: ${b.display}`}>
@@ -726,16 +752,95 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
 
 /* ----------------------------- table ----------------------------- */
 
-export function ItemsTable({ wf, items, compact, columnKeys }: { wf: SpecWorkflow; items: Item[]; compact?: boolean; columnKeys?: string[] }) {
+export function ItemsTable({ wf, items, compact, columnKeys, groupBy }: { wf: SpecWorkflow; items: Item[]; compact?: boolean; columnKeys?: string[]; groupBy?: string }) {
   const { setItemStatus, editItem } = useApp()
   const meta = metaFor(wf)
+  const words = wordsFor(wf)
   const picked = columnKeys?.length ? meta.columns.filter((c) => columnKeys.includes(c.key)) : []
   const cols = picked.length ? picked : compact ? meta.columns.slice(0, 3) : meta.columns
   const [editing, setEditing] = useState<string>()
   const [draft, setDraft] = useState('')
+  const amountCol = cols.find((c) => c.align === 'right')
+  const statusName = (st: Item['status']) => (st === 'approved' ? words.approved : st === 'dismissed' ? words.rejected : 'Open')
+  const groupOf = (it: Item): string =>
+    groupBy === 'category' ? it.category : groupBy === 'severity' ? `${it.severity[0].toUpperCase()}${it.severity.slice(1)} priority` : groupBy === 'status' ? statusName(it.status) : String(it.cols?.[groupBy ?? ''] ?? '—')
+  const groups: [string | null, Item[]][] = []
+  if (groupBy) {
+    const m = new Map<string, Item[]>()
+    for (const it of items) m.set(groupOf(it), [...(m.get(groupOf(it)) ?? []), it])
+    groups.push(...m.entries())
+  } else groups.push([null, items])
+  const span = cols.length + 2
+  const row = (it: Item) => (
+    <tr key={it.id} className={`border-t border-slate-100 align-top hover:bg-slate-50/60 ${it.status === 'dismissed' ? 'text-slate-400' : ''}`}>
+      {cols.map((c) => (
+        <td key={c.key} className={`px-3.5 py-2.5 text-slate-700 ${c.align === 'right' ? 'text-right tabular-nums' : ''}`}>
+          {String(it.cols?.[c.key] ?? (it as unknown as Record<string, unknown>)[c.key] ?? '')}
+          {c === cols[0] && !compact && (
+            <div className="mt-0.5 max-w-[46ch] text-[11.5px] leading-snug text-slate-500">
+              <div className="font-medium text-slate-700">{[groupBy !== 'category' && it.category, c.key !== 'title' && it.title].filter(Boolean).join(' · ')}</div>
+              {it.detail && <div>{it.detail}</div>}
+            </div>
+          )}
+          {c === cols[0] && editing === it.id && (
+            <div className="mt-1.5">
+              <textarea autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} placeholder="Add a note (it doesn’t change the decision)…" className="w-full rounded-md border border-slate-200 px-2 py-1 text-[12px]" />
+              <div className="mt-1 flex gap-1">
+                <Btn
+                  small
+                  primary
+                  onClick={() => {
+                    editItem(wf.id, it.id, { note: draft.trim() || undefined })
+                    setEditing(undefined)
+                  }}
+                >
+                  Save note
+                </Btn>
+                <Btn small onClick={() => setEditing(undefined)}>
+                  Cancel
+                </Btn>
+              </div>
+            </div>
+          )}
+          {c === cols[0] && it.note && editing !== it.id && <div className="mt-1 rounded-md bg-slate-50 px-2 py-1 text-[11.5px] italic text-slate-600">Note: {it.note}</div>}
+        </td>
+      ))}
+      <td className="px-3.5 py-2.5">
+        <StatusBadge status={it.status} words={words} />
+      </td>
+      <td className="whitespace-nowrap px-3.5 py-2 text-right">
+        <span className="inline-flex gap-1">
+          {it.status === 'open' ? (
+            <>
+              <button title={words.approve} onClick={() => setItemStatus(wf.id, it.id, 'approved')} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium text-slate-600 hover:bg-green-50 hover:text-green-700">
+                <Check size={14} /> {words.approve}
+              </button>
+              <button title={words.reject} onClick={() => setItemStatus(wf.id, it.id, 'dismissed')} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium text-slate-600 hover:bg-red-50 hover:text-red-700">
+                <X size={14} /> {words.reject}
+              </button>
+            </>
+          ) : (
+            <button title="Undo the decision" onClick={() => setItemStatus(wf.id, it.id, 'open')} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-slate-500 hover:bg-slate-100">
+              <Undo2 size={13} /> Undo
+            </button>
+          )}
+          <button
+            title={it.note ? 'Edit note' : 'Add note'}
+            onClick={() => {
+              setDraft(it.note ?? '')
+              setEditing(it.id)
+            }}
+            className="rounded-md p-1 text-slate-500 hover:bg-slate-100"
+          >
+            <Pencil size={14} />
+          </button>
+        </span>
+      </td>
+    </tr>
+  )
   return (
     <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
-      <table className="w-full min-w-[520px] text-[12.5px]">
+      <table className="w-full min-w-[560px] text-[12.5px]">
         <thead className="bg-slate-50 text-[11.5px] font-semibold text-slate-500">
           <tr>
             {cols.map((c) => (
@@ -743,67 +848,22 @@ export function ItemsTable({ wf, items, compact, columnKeys }: { wf: SpecWorkflo
                 {c.label}
               </th>
             ))}
-            <th className="px-3.5 py-2.5 text-left">Status</th>
+            <th className="px-3.5 py-2.5 text-left">Decision</th>
             <th className="px-3.5 py-2.5" />
           </tr>
         </thead>
-        <tbody>
-          {items.map((it) => (
-            <tr key={it.id} className="border-t border-slate-100 align-top hover:bg-slate-50/60">
-              {cols.map((c) => (
-                <td key={c.key} className={`px-3.5 py-2.5 text-slate-700 ${c.align === 'right' ? 'text-right tabular-nums' : ''}`}>
-                  {String(it.cols?.[c.key] ?? (it as unknown as Record<string, unknown>)[c.key] ?? '')}
-                  {c === cols[0] && editing === it.id && (
-                    <div className="mt-1.5 flex gap-1">
-                      <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Add an explanation…" className="w-full rounded-md border border-slate-200 px-2 py-1 text-[12px]" />
-                      <Btn
-                        small
-                        primary
-                        onClick={() => {
-                          editItem(wf.id, it.id, { note: draft })
-                          setItemStatus(wf.id, it.id, 'approved')
-                          setEditing(undefined)
-                        }}
-                      >
-                        Save
-                      </Btn>
-                    </div>
-                  )}
-                  {c === cols[0] && it.note && editing !== it.id && <div className="mt-0.5 text-[11.5px] italic text-slate-500">“{it.note}”</div>}
+        {groups.map(([name, list]) => (
+          <tbody key={name ?? 'all'}>
+            {name !== null && (
+              <tr className="border-t border-slate-200 bg-slate-50/70">
+                <td colSpan={span} className="px-3.5 py-2 text-[12px] font-semibold text-slate-700">
+                  {name} <span className="font-normal text-slate-500">· {countOf(list.length, words.one, words.many)}{amountCol ? ` · ${amountCol.label} ${sumOnce(list, amountCol.key).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}</span>
                 </td>
-              ))}
-              <td className="px-3.5 py-2.5">
-                <StatusBadge status={it.status} />
-              </td>
-              <td className="whitespace-nowrap px-3.5 py-2 text-right">
-                {it.status === 'open' ? (
-                  <span className="inline-flex gap-1">
-                    <button title="Approve" onClick={() => setItemStatus(wf.id, it.id, 'approved')} className="rounded-md p-1 text-slate-500 hover:bg-green-50 hover:text-green-700">
-                      <Check size={15} />
-                    </button>
-                    <button
-                      title="Explain"
-                      onClick={() => {
-                        setDraft(it.note ?? '')
-                        setEditing(it.id)
-                      }}
-                      className="rounded-md p-1 text-slate-500 hover:bg-slate-100"
-                    >
-                      <Pencil size={14} />
-                    </button>
-                    <button title="Dismiss" onClick={() => setItemStatus(wf.id, it.id, 'dismissed')} className="rounded-md p-1 text-slate-500 hover:bg-slate-100">
-                      <X size={15} />
-                    </button>
-                  </span>
-                ) : (
-                  <button title="Undo" onClick={() => setItemStatus(wf.id, it.id, 'open')} className="rounded-md p-1 text-slate-400 hover:bg-slate-100">
-                    <Undo2 size={14} />
-                  </button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
+              </tr>
+            )}
+            {list.map(row)}
+          </tbody>
+        ))}
       </table>
     </div>
   )
@@ -871,14 +931,16 @@ export function GenericPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) 
 export function OutputsPage({ wf, bare }: { wf: SpecWorkflow; bare?: boolean }) {
   const { state, generate, downloadOutput, send, generating, spec } = useApp()
   const s = state[wf.id]
-  const approved = s.items.filter((i) => i.status === 'approved').length
+  const w = wordsFor(wf)
+  const n = (st: Item['status']) => s.items.filter((i) => i.status === st).length
+  const decided = `${countOf(s.items.length, w.one, w.many)}: ${n('approved')} ${w.approved.toLowerCase()}, ${n('dismissed')} ${w.rejected.toLowerCase()}, ${n('open')} not yet decided. Claude includes them as the output’s instructions say.`
   return (
     <div className={bare ? '' : 'mx-auto max-w-3xl'}>
       {!bare && <PageHeader title="Outputs" description={`Files produced by “${wf.name}”.`} />}
       {s.status !== 'done' && <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-[12.5px] text-amber-800">Run the workflow first to generate outputs.</div>}
       <div className="space-y-3">
         {wf.outputs.map((o) => (
-          <OutputCard key={o.id} o={o} ready={s.status === 'done'} done={!!s.generated[o.id]} busy={!!generating[o.id]} sub={`${approved} approved item(s) will be included`} onGenerate={() => generate(wf, o)} onDownload={() => downloadOutput(wf, o)} accent={spec.accent} />
+          <OutputCard key={o.id} o={o} ready={s.status === 'done'} done={!!s.generated[o.id]} busy={!!generating[o.id]} sub={decided} onGenerate={() => generate(wf, o)} onDownload={() => downloadOutput(wf, o)} accent={spec.accent} />
         ))}
         {wf.pushConnectors.map((c) => (
           <div key={c.id} className="flex items-center gap-4 rounded-2xl border border-slate-200 bg-white p-4">

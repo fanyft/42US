@@ -925,17 +925,17 @@ export function suggestionsFor(scope: AIRequest['scope'], selected?: BlockNode):
   if (scope === 'block' && selected) {
     const t = selected.data.type
     const base: Record<BlockType, string[]> = {
-      document: ['Also accept Word and Excel files', 'Improve this block', 'Add a step that pulls these from SharePoint'],
-      process: ['Update this process to also compare the notes to the face of the financial statements', 'Improve this block', 'Add a decision: if exceptions are found, send to review'],
-      ui: ['Make this page look more professional', 'Also let users export the list to Excel', 'Improve this block'],
-      output: ['Add a step that sends the report through Outlook', 'Change the format to Word', 'Improve this block'],
+      document: ['Improve this block', 'Also accept Word and Excel files', 'What else does this workflow need as input?'],
+      process: ['Improve this block', 'Is this step doing too much? Split it if so', 'Add a decision after this step'],
+      ui: ['Improve this block', 'Make this page look more professional', 'Also let users export the list to Excel'],
+      output: ['Improve this block', 'Change the format to Word', 'What should this output include?'],
       connector: ['Improve this block', 'What am I missing?'],
       decision: ['Improve this block', 'What am I missing?'],
     }
     return base[t]
   }
-  if (scope === 'workflow') return ['Simplify this workflow', 'Add a page where users can review and dismiss exceptions', 'Add a step that sends the report through Outlook', 'Rearrange this workflow']
-  return ['What am I missing?', 'Add a separate workflow for trial balance analytics', 'Make the application look more professional', 'Connect the review page to the final PDF output', 'Turn my description into a complete flowchart']
+  if (scope === 'workflow') return ['What am I missing?', 'Simplify this workflow', 'Add a review step where people approve or reject results', 'Rearrange this workflow']
+  return ['What am I missing?', 'Make the application look more professional', 'Turn my description into a complete flowchart']
 }
 
 /* ------------------------- uploaded templates ------------------------- */

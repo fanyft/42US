@@ -16,7 +16,7 @@ import { HostedClaudeProvider } from './ai/hosted'
 import { suggestionsFor } from './ai/mock'
 import type { ChatMessage, Proposal, Scope } from './ai/types'
 import { compileApp, fingerprint, updateApp, type AppSpec } from './build/spec'
-import { analyzeFlow, applyAnswers, designApp, generateSampleInputs, reviewDesign, type FlowAnalysis } from './build/design'
+import { analyzeFlow, applyAnswers, designApp, generateSampleInputs, reviewDesign, skillsBrief, type FlowAnalysis } from './build/design'
 import { extractText } from './build/fileText'
 import TopBar from './components/TopBar'
 import BlockLibrary from './components/BlockLibrary'
@@ -313,7 +313,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     setBriefBusy(workflowIds && workflowIds.length < briefStatuses.length ? workflowIds : ['all'])
     setBriefError(null)
     try {
-      const analysis = await analyzeFlow(provider, clean, compileApp(clean, messages), userNotes(), only, correctionsText(clean, knowRef.current.briefs, only) || undefined)
+      const cspec = compileApp(clean, messages)
+      const analysis = await analyzeFlow(provider, clean, cspec, userNotes(), only, correctionsText(clean, knowRef.current.briefs, only) || undefined, skillsBrief(cspec.workflows.filter((w) => !only || only.has(w.id)), skillsFor))
       updateKnow((k) => ({ ...k, briefs: mergeBriefs(clean, k.briefs, analysis.workflows) }))
     } catch (e) {
       setBriefError(`Claude couldn’t update the brief: ${(e as Error).message}`)
@@ -500,6 +501,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     if (!needsAI) return
     // What the user said to the assistant is part of the brief
     const chatNotes = userNotes()
+    // The skills on the blocks being built, in full: every pass reads the user's rulebooks
+    const skillText = skillsBrief(spec.workflows.filter((w) => !redesign || redesign.has(w.id)), skillsFor)
     const patch = (p: Partial<NonNullable<typeof building>>) => seq === buildSeq.current && setBuilding((b) => (b ? { ...b, ...p, times: { ...b.times, ...p.times } } : b))
     const secsSince = (t: number) => Math.round((Date.now() - t) / 1000)
     const times: { analyze?: number; design?: number; review?: number; sample?: number } = { analyze: resume?.analyzeSecs }
@@ -510,7 +513,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       patch({ stage: 'designing', stageStartedAt: t1, pending: true, analysis })
       let designed: AppSpec
       try {
-        designed = await designApp(ai!, clean, spec, chatNotes, redesign, analysis)
+        designed = await designApp(ai!, clean, spec, chatNotes, redesign, analysis, skillText)
       } catch (e) {
         const msg = (e as Error).message
         patch({ spec: { ...spec, notes: [`Claude couldn’t design the app (${msg}); built-in templates were used.`, ...spec.notes] }, pending: false, stage: 'done', error: msg })
@@ -523,7 +526,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       let reviewed = designed
       let fixes: string[] = []
       try {
-        const r = await reviewDesign(ai!, clean, designed, analysis, redesign)
+        const r = await reviewDesign(ai!, clean, designed, analysis, redesign, skillText)
         reviewed = r.spec
         fixes = r.fixes
         times.review = secsSince(t2)
@@ -536,7 +539,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       patch({ spec: reviewed, stage: 'sampling', stageStartedAt: t3, fixes, times: { review: times.review } })
       let withSamples = reviewed
       try {
-        withSamples = await generateSampleInputs(ai!, clean, reviewed, analysis, redesign, (msg) => seq === buildSeq.current && patch({ sampleProgress: msg }))
+        withSamples = await generateSampleInputs(ai!, clean, reviewed, analysis, redesign, (msg) => seq === buildSeq.current && patch({ sampleProgress: msg }), skillText)
         times.sample = secsSince(t3)
       } catch {
         /* the app still works with the built-in sample files */
@@ -548,6 +551,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       const notes = [
         `Designed by Claude in ${total}s (${parts}) from your flowchart, connections and instructions.`,
         ...(fixes.length ? [`Claude’s review fixed: ${fixes.join('; ')}`] : []),
+        ...withSamples.workflows.filter((w) => (!redesign || redesign.has(w.id)) && w.design?.limits?.length).map((w) => `Not exactly as the flowchart asks (${w.name}): ${w.design!.limits!.join('; ')}`),
         ...(kits.length ? [`Claude created ${kits.reduce((n, w) => n + w.sampleKit!.files.length, 0)} sample input file(s) with ${kits.reduce((n, w) => n + w.sampleKit!.expected.length, 0)} planted issue(s) to find.`] : []),
       ]
       patch({ spec: { ...withSamples, notes: [...notes, ...withSamples.notes] }, stage: 'done', pending: false, times: { sample: times.sample } })
@@ -558,7 +562,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       return
     }
     // Pass 1: study the flowchart and raise questions before designing anything
-    analyzeFlow(ai!, clean, spec, chatNotes, redesign, correctionsText(clean, knowRef.current.briefs, redesign) || undefined)
+    analyzeFlow(ai!, clean, spec, chatNotes, redesign, correctionsText(clean, knowRef.current.briefs, redesign) || undefined, skillText)
       .then((analysis) => {
         if (seq !== buildSeq.current) return
         // Keep Claude's understanding: every later AI request reads it
@@ -598,7 +602,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     const ai = provider.json ? provider : undefined
     if (ai) {
       try {
-        const r = await applyAnswers(ai, withDecisions(next, knowRef.current.decisions), b.analysis, answers, round)
+        const r = await applyAnswers(ai, withDecisions(next, knowRef.current.decisions), b.analysis, answers, round, 3, skillsBrief(compileApp(next, messages).workflows, skillsFor))
         const res = applyActions(next, r.actions)
         next = res.project
         analysis = r.analysis

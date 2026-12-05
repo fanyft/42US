@@ -3,7 +3,7 @@ import { AlertTriangle, Check, CheckCircle2, Circle, FileWarning, MinusCircle, P
 import type { SpecPage, SpecWorkflow } from '../build/spec'
 import type { Section, SectionWidth, ValueRef } from '../build/sections'
 import type { Item } from '../build/sampleData'
-import { metaFor } from '../build/sampleData'
+import { metaFor, wordsFor } from '../build/sampleData'
 import { useApp, type WfState } from './state'
 import { Btn, DocumentViewer, ItemsTable, OutputsPage, PageHeader, ReviewPage, SourceNote, StatusBadge, UploadPage } from './pages'
 
@@ -21,6 +21,40 @@ export function toNumber(v: unknown): number | null {
 }
 
 const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+/**
+ * Shows a reported figure for what it is: money with 2 decimals, a count as a whole
+ * number, a percentage, or text as reported. Without a format, a whole number with no
+ * currency sign or decimals reads as a count ("40", not "40.00").
+ */
+export function formatFigure(raw: string, format?: ValueRef['format']): { text: string; num: number | null } {
+  const n = toNumber(raw)
+  const numeric = n !== null && /\d/.test(raw) && !/[a-z]{3,}/i.test(raw)
+  if (format === 'text' || !numeric) return { text: raw, num: n }
+  if (format === 'percent') return { text: `${raw.includes('%') ? raw.replace(/\s*%/, '') : n!.toLocaleString('en-US', { maximumFractionDigits: 2 })}%`, num: n }
+  const looksCount = !/[.$€£¥]/.test(raw) && Number.isInteger(n)
+  if (format === 'number' || (!format && looksCount)) return { text: n!.toLocaleString('en-US', { maximumFractionDigits: 2 }), num: n }
+  return { text: money(n!), num: n }
+}
+
+/**
+ * Totals a numeric column, counting each source record once: one claim that breaks two
+ * rules gives two results but is still one amount. Results are the same record when
+ * they cite the same location and amount.
+ */
+export function sumOnce(items: Item[], column: string): number {
+  const seen = new Set<string>()
+  let t = 0
+  for (const i of items) {
+    const n = toNumber(i.cols?.[column])
+    if (n === null) continue
+    const key = i.location ? `${i.location.trim().toLowerCase()}|${n}` : `${i.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    t += Math.abs(n)
+  }
+  return t
+}
 
 function figuresOf(wf: SpecWorkflow, s: WfState): Record<string, string> {
   return s.source === 'files' ? (s.figures ?? {}) : { ...(wf.design?.sampleFigures ?? {}), ...(s.figures ?? {}) }
@@ -41,14 +75,13 @@ function resolve(v: ValueRef, wf: SpecWorkflow, s: WfState): { text: string; num
     case 'files':
       return { text: String(s.files.length), num: s.files.length }
     case 'sum': {
-      const n = items.filter((i) => i.status !== 'dismissed').reduce((t, i) => t + Math.abs(toNumber(i.cols?.[v.column ?? '']) ?? 0), 0)
+      const n = sumOnce(items.filter((i) => i.status !== 'dismissed'), v.column ?? '')
       return { text: money(n), num: n }
     }
     case 'figure': {
       const raw = figuresOf(wf, s)[v.figure ?? '']
       if (raw === undefined || raw === '') return { text: '—', num: null }
-      const n = toNumber(raw)
-      return { text: n !== null && /\d/.test(raw) && !/[a-z]{3,}/i.test(raw) ? money(n) : raw, num: n }
+      return formatFigure(raw, v.format)
     }
   }
 }
@@ -213,7 +246,7 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
       return (
         <div>
           {sec.title && <h2 className="mb-2 text-[14px] font-semibold text-slate-800">{sec.title}</h2>}
-          <ItemsTable wf={wf} items={items} columnKeys={sec.columns} />
+          <ItemsTable wf={wf} items={items} columnKeys={sec.columns} groupBy={sec.groupBy} />
         </div>
       )
     }
@@ -229,7 +262,7 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
               <div key={it.id} className="rounded-xl border border-slate-200 p-3">
                 <div className="flex items-center gap-2">
                   <span className="flex-1 text-[13px] font-semibold text-slate-800">{it.title}</span>
-                  <StatusBadge status={it.status} />
+                  <StatusBadge status={it.status} words={wordsFor(wf)} />
                 </div>
                 <div className="mt-2 grid gap-2 md:grid-cols-2">
                   {[
@@ -242,7 +275,7 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
                     </div>
                   ))}
                 </div>
-                <ItemActions it={it} wfId={wf.id} />
+                <ItemActions it={it} wf={wf} />
               </div>
             ))}
           </div>
@@ -380,21 +413,22 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
   }
 }
 
-function ItemActions({ it, wfId }: { it: Item; wfId: string }) {
+function ItemActions({ it, wf }: { it: Item; wf: SpecWorkflow }) {
   const { setItemStatus } = useApp()
+  const w = wordsFor(wf)
   return (
     <div className="mt-2 flex gap-1.5">
       {it.status === 'open' ? (
         <>
-          <Btn small primary onClick={() => setItemStatus(wfId, it.id, 'approved')}>
-            <Check size={13} /> Approve
+          <Btn small primary onClick={() => setItemStatus(wf.id, it.id, 'approved')}>
+            <Check size={13} /> {w.approve}
           </Btn>
-          <Btn small onClick={() => setItemStatus(wfId, it.id, 'dismissed')}>
-            Dismiss
+          <Btn small onClick={() => setItemStatus(wf.id, it.id, 'dismissed')}>
+            {w.reject}
           </Btn>
         </>
       ) : (
-        <Btn small onClick={() => setItemStatus(wfId, it.id, 'open')}>
+        <Btn small onClick={() => setItemStatus(wf.id, it.id, 'open')}>
           Undo
         </Btn>
       )}
@@ -418,7 +452,7 @@ function RecordsSection({ wf, title, fields }: { wf: SpecWorkflow; title?: strin
                 <div className="text-[13.5px] font-semibold text-slate-800">{it.title}</div>
                 <div className="text-[11.5px] text-slate-400">{it.location}</div>
               </div>
-              <StatusBadge status={it.status} />
+              <StatusBadge status={it.status} words={wordsFor(wf)} />
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2">
               {shown.map((c) => (
@@ -433,7 +467,7 @@ function RecordsSection({ wf, title, fields }: { wf: SpecWorkflow; title?: strin
               ))}
             </div>
             {it.detail && <p className="mt-2 text-[12px] text-slate-500">{it.detail}</p>}
-            <ItemActions it={it} wfId={wf.id} />
+            <ItemActions it={it} wf={wf} />
           </div>
         ))}
       </div>
@@ -494,10 +528,13 @@ function TextBody({ body, wf }: { body: string; wf: SpecWorkflow }) {
   const figs = figuresOf(wf, s)
   const fill = (t: string) =>
     t
-      .replace(/\{\{figure:([\w.-]+)\}\}/g, (_, k) => figs[k] ?? '—')
+      .replace(/\{\{figure:([\w.-]+)\}\}/g, (_, k) => (figs[k] ? formatFigure(figs[k]).text : '—'))
       .replace(/\{\{count\}\}/g, String(s.items.length))
       .replace(/\{\{open\}\}/g, String(s.items.filter((i) => i.status === 'open').length))
       .replace(/\{\{approved\}\}/g, String(s.items.filter((i) => i.status === 'approved').length))
+      .replace(/\{\{rejected\}\}/g, String(s.items.filter((i) => i.status === 'dismissed').length))
+      // "7 breach(es)" written for any count: say it properly
+      .replace(/\b(\d[\d,]*) (\w+)\((e?s)\)/g, (_, n, w, suf) => `${n} ${n === '1' ? w : w + suf}`)
   const inline = (t: string) =>
     fill(t)
       .split(/(\*\*[^*]+\*\*)/g)

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, HelpCircle, Loader2, Sparkles } from 'lucide-react'
 import { describeChange, type AppSpec } from '../build/spec'
 import type { FlowAnalysis } from '../build/design'
+import { plural } from '../build/sampleData'
 
 interface Props {
   spec: AppSpec
@@ -248,7 +249,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
                     </ul>
                     <div className="mt-2.5 grid gap-1 text-[12px] text-slate-500">
                       <div>
-                        <b className="font-semibold text-slate-700">Results:</b> {w.design!.itemNoun}s in {w.design!.categories.length} categories ({w.design!.categories.join(', ')}) · {w.design!.items.length} sample results
+                        <b className="font-semibold text-slate-700">Results:</b> {w.design!.itemNounPlural || plural(w.design!.itemNoun)} in {w.design!.categories.length} categories ({w.design!.categories.join(', ')}) · {w.design!.items.length} sample results
                       </div>
                       <div>
                         <b className="font-semibold text-slate-700">Columns:</b> {w.design!.columns.map((c) => c.label).join(', ')}
@@ -273,6 +274,18 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
                         <b className="font-semibold text-slate-700">Accepts:</b> {w.design!.accept}
                       </div>
                     </div>
+                    {!!w.design!.limits?.length && (
+                      <div className="mt-2.5 rounded-lg bg-amber-50 px-2.5 py-2 text-[12px] text-amber-900 ring-1 ring-amber-200">
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <AlertTriangle size={13} /> Not exactly as your flowchart asks
+                        </div>
+                        <ul className="mt-1 space-y-0.5">
+                          {w.design!.limits!.map((l, i) => (
+                            <li key={i}>• {l}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 ))}
               </Step>

@@ -16,6 +16,8 @@ export interface ValueRef {
   figure?: string
   /** plus/minus for reconciliation lines; total = a computed line */
   sign?: 'add' | 'less' | 'total'
+  /** How a figure is shown: money (2 decimals), number (a count), percent, or text as reported */
+  format?: 'money' | 'number' | 'percent' | 'text'
 }
 
 export type Section =
@@ -23,7 +25,7 @@ export type Section =
   | { type: 'stats'; title?: string; values: ValueRef[]; width?: SectionWidth }
   | { type: 'reconciliation'; title: string; lines: ValueRef[]; expectZero?: boolean; width?: SectionWidth }
   | { type: 'findings'; title?: string; categories?: string[]; width?: SectionWidth }
-  | { type: 'table'; title?: string; columns?: string[]; categories?: string[]; width?: SectionWidth }
+  | { type: 'table'; title?: string; columns?: string[]; categories?: string[]; groupBy?: 'category' | 'severity' | 'status' | string; width?: SectionWidth }
   | { type: 'records'; title?: string; fields?: string[]; width?: SectionWidth }
   | { type: 'comparison'; title?: string; leftLabel: string; rightLabel: string; leftColumn: string; rightColumn: string; width?: SectionWidth }
   | { type: 'document'; title?: string; width?: SectionWidth }
@@ -39,10 +41,10 @@ export type SectionType = Section['type']
 
 export const SECTION_CATALOG = `Section types (each item is a JSON object with "type" plus its fields; every section may also have "title" and "width": "full" | "twoThirds" | "half" | "third" — sections flow left to right in a 12-column grid and wrap):
 - {"type":"upload"} — file drop zone, list of expected documents, and the Run button. Exactly one page in the workflow must contain it.
-- {"type":"stats","values":[ValueRef]} — 2 to 4 headline figures.
+- {"type":"stats","values":[ValueRef]} — 2 to 4 headline figures. "sum" counts each source record once even when it produced several results.
 - {"type":"reconciliation","title":string,"lines":[ValueRef with "sign":"add"|"less"|"total"],"expectZero"?:boolean} — a running calculation such as balance per bank, plus/minus reconciling items, adjusted balance, balance per books, difference. Lines without sign set a starting balance; "add"/"less" adjust the running total; "total" lines show the running total. Example: Balance per bank (figure) → Add: deposits in transit (sum of a column for that category, sign add) → Less: outstanding checks (sign less) → Adjusted bank balance (total) → Less: balance per books (figure, sign less) → Difference (total, with "expectZero": true).
-- {"type":"findings","categories"?:string[]} — result cards with Approve / Dismiss / Edit note, filters by category.
-- {"type":"table","columns"?:string[] (column keys),"categories"?:string[]} — results table with Approve / Dismiss / Explain actions per row.
+- {"type":"findings","categories"?:string[]} — result cards (title, category, why it was flagged, reviewer note) with the two decision actions and a note; filters by category.
+- {"type":"table","columns"?:string[] (column keys),"categories"?:string[],"groupBy"?:"category"|"severity"|"status"|<column key>} — results table; each row shows its category and why it was flagged under the first column, the two decision actions and a note (a note never decides). "groupBy" groups rows under headings with a count and subtotal (e.g. by rule).
 - {"type":"records","fields"?:string[] (column keys)} — one editable form per result (for extracted data the user corrects and approves).
 - {"type":"comparison","leftLabel":string,"rightLabel":string,"leftColumn":string,"rightColumn":string} — side-by-side view of two column values per result (e.g. contract A vs contract B clause, per bank vs per GL).
 - {"type":"document"} — text of the uploaded file next to the results.
@@ -53,7 +55,7 @@ export const SECTION_CATALOG = `Section types (each item is a JSON object with "
 - {"type":"outputs"} — generate and download the workflow's Output blocks; send through push connectors.
 - {"type":"signoff","roles":string[]} — preparer / reviewer sign-off with name and date.
 - {"type":"text","body":string} — your own explanatory content (plain text; **bold**, "- " bullet lines; {{figure:key}} inserts a figure, {{count}} {{open}} {{approved}} insert counts). Display only.
-ValueRef = {"label":string,"source":"count"|"open"|"approved"|"dismissed"|"files"|"sum"|"figure","column"?:string (for sum),"category"?:string (limit to one category),"figure"?:string (camelCase key, for source figure),"sign"?:"add"|"less"|"total"}
+ValueRef = {"label":string,"source":"count"|"open"|"approved"|"dismissed" (rejected)|"files"|"sum"|"figure","column"?:string (for sum),"category"?:string (limit to one category),"figure"?:string (camelCase key, for source figure),"sign"?:"add"|"less"|"total","format"?:"money"|"number"|"percent"|"text" (how a figure is shown; "number" for counts such as claims checked)}
 Use "figure" for any number that comes from the documents rather than from the list of results (e.g. bankBalance, glBalance); Claude reports every figure on each run.`
 
 const WIDTHS: SectionWidth[] = ['full', 'half', 'third', 'twoThirds']
@@ -67,7 +69,8 @@ function valueRef(v: unknown): ValueRef | null {
   const source = sources.includes(String(o.source)) ? (o.source as ValueRef['source']) : o.figure ? 'figure' : null
   if (!source || !str(o.label)) return null
   const sign = ['add', 'less', 'total'].includes(String(o.sign)) ? (o.sign as ValueRef['sign']) : undefined
-  return { label: str(o.label)!, source, column: str(o.column), category: str(o.category), figure: str(o.figure), sign }
+  const format = ['money', 'number', 'percent', 'text'].includes(String(o.format)) ? (o.format as ValueRef['format']) : undefined
+  return { label: str(o.label)!, source, column: str(o.column), category: str(o.category), figure: str(o.figure), sign, format }
 }
 
 /** Validates one section from Claude; returns null for anything malformed or unknown. */
@@ -93,7 +96,7 @@ export function cleanSection(v: unknown): Section | null {
       return lines.length ? { type: 'reconciliation', title: title ?? 'Reconciliation', lines, expectZero: o.expectZero === true, width } : null
     }
     case 'table':
-      return { type: 'table', title, columns: strs(o.columns), categories: strs(o.categories), width }
+      return { type: 'table', title, columns: strs(o.columns), categories: strs(o.categories), groupBy: str(o.groupBy) || undefined, width }
     case 'records':
       return { type: 'records', title, fields: strs(o.fields), width }
     case 'comparison':
