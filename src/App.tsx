@@ -91,6 +91,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     answerChanges?: string[]
     /** Why the answers couldn't be put on the flowchart, if they couldn't */
     answerError?: string
+    /** Which round of questions is showing (1 = Claude's first questions, 2+ = follow-ups) */
+    round?: number
     /** What the sample-data pass is doing right now */
     sampleProgress?: string
     times?: { analyze?: number; design?: number; review?: number; sample?: number }
@@ -526,24 +528,35 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     const instructions = current.includes(head) ? `${current}\n${lines}` : `${current}${current ? '\n\n' : ''}${head}\n${lines}`
     let next: Project = { ...stripMarks(project), appInstructions: instructions }
     let analysis = b.analysis
-    let changes: string[] = []
+    const round = b.round ?? 1
+    let changes: string[] = [...(b.answerChanges ?? [])]
     let error: string | undefined
+    let followUps: FlowAnalysis['questions'] = []
     setBuilding((x) => (x ? { ...x, stage: 'applying', stageStartedAt: Date.now(), pending: true } : x))
     const ai = provider.json ? provider : undefined
     if (ai) {
       try {
-        const r = await applyAnswers(ai, next, b.analysis, answers)
+        const r = await applyAnswers(ai, next, b.analysis, answers, round)
         const res = applyActions(next, r.actions)
         next = res.project
         analysis = r.analysis
-        changes = r.changes.length ? r.changes : r.actions.length ? [`${r.actions.length} change${r.actions.length === 1 ? '' : 's'} to the flowchart`] : []
+        changes = [...changes, ...(r.changes.length ? r.changes : r.actions.length ? [`${r.actions.length} change${r.actions.length === 1 ? '' : 's'} to the flowchart`] : [])]
+        followUps = r.questions
       } catch (e) {
         error = (e as Error).message
       }
     }
     if (seq !== buildSeq.current) return
     store.update(() => next)
-    build(b.mode === 'rebuild' ? 'rebuild' : 'update', undefined, { project: next, analysis, startedAt: b.startedAt ?? Date.now(), analyzeSecs: b.times?.analyze, changes, error, designing: b.designing })
+    const resume = { project: next, analysis, startedAt: b.startedAt ?? Date.now(), analyzeSecs: b.times?.analyze, changes, error, designing: b.designing }
+    const mode = b.mode === 'rebuild' ? 'rebuild' : 'update'
+    if (followUps.length) {
+      // The answers opened something new: ask about it (the flowchart already has this round's answers)
+      continueBuild.current = () => build(mode, undefined, resume)
+      setBuilding((x) => (x ? { ...x, stage: 'questions', pending: false, analysis: { ...analysis, questions: followUps }, answerChanges: changes, answerError: error, round: round + 1 } : x))
+      return
+    }
+    build(mode, undefined, resume)
   }
 
   const onBuilt = useCallback(() => {
@@ -837,7 +850,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           </button>
         </div>
       </Modal>
-      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} stage={building.stage} stageStartedAt={building.stageStartedAt} times={building.times} analysis={building.analysis} fixes={building.fixes} sampleProgress={building.sampleProgress} answerChanges={building.answerChanges} answerError={building.answerError} onSkip={() => continueBuild.current?.()} />}
+      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} stage={building.stage} stageStartedAt={building.stageStartedAt} times={building.times} analysis={building.analysis} fixes={building.fixes} sampleProgress={building.sampleProgress} answerChanges={building.answerChanges} answerError={building.answerError} round={building.round} onSkip={() => continueBuild.current?.()} />}
     </div>
   )
 }

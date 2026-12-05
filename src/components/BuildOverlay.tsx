@@ -39,6 +39,8 @@ interface Props {
   answerChanges?: string[]
   /** Why the answers couldn't be put on the flowchart */
   answerError?: string
+  /** Which round of questions is showing (2+ are follow-ups raised by earlier answers) */
+  round?: number
 }
 
 const SECTION_NAME: Record<string, string> = {
@@ -72,7 +74,7 @@ const KIND_NAME: Record<string, string> = {
  * 1) reading the flowchart (instant, local), 2) the Claude request (live timer,
  * then what Claude understood and designed), 3) opening the preview.
  */
-export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, designing, onAnswer, noAiReason, stage, stageStartedAt, times, analysis, fixes, onSkip, sampleProgress, answerChanges, answerError }: Props) {
+export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, designing, onAnswer, noAiReason, stage, stageStartedAt, times, analysis, fixes, onSkip, sampleProgress, answerChanges, answerError, round }: Props) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!pending) return
@@ -89,6 +91,11 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
   const needsReading = (claudeDone && !error && designed.length > 0) || !!noAiReason || !!error || asking
   const [choice, setChoice] = useState<Record<number, number | 'other'>>({})
   const [other, setOther] = useState<Record<number, string>>({})
+  // follow-up questions start with fresh selections
+  useEffect(() => {
+    setChoice({})
+    setOther({})
+  }, [round])
   const answerOf = (i: number) => {
     const q = questions[i]
     const c = choice[i] ?? (q.recommended !== undefined ? q.recommended : q.options.length ? 0 : 'other')
@@ -213,7 +220,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
                   state={st === 'applying' ? 'active' : answerError ? 'error' : 'done'}
                   title={st === 'applying' ? `Claude is putting your answers on the flowchart… ${live}s` : answerError ? 'Your answers couldn’t be put on the flowchart' : 'Claude updated your flowchart with your answers'}
                 >
-                  {st === 'applying' && <Line>Editing the blocks your answers affect, then continuing straight to the design. It won’t study the flowchart again.</Line>}
+                  {st === 'applying' && <Line>Editing the blocks your answers affect. It won’t study the whole flowchart again; it only asks a follow-up if an answer opens something new (at most 3 rounds).</Line>}
                   {answerError && <Line tone="error">{answerError.replace(/\.$/, '')}. Your answers were saved in the app instructions and the build continued with them.</Line>}
                   {!answerError && answerChanges && (answerChanges.length ? answerChanges.map((c, i) => <Line key={i}>• {c}</Line>) : <Line>No block needed changing; your answers are saved in the app instructions.</Line>)}
                   {!answerError && answerChanges && answerChanges.length > 0 && <Line>Undo in the builder reverts these edits.</Line>}
@@ -313,7 +320,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
           {asking && (
             <li className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/50 p-4">
               <div className="flex items-center gap-2 text-[14px] font-semibold text-slate-900">
-                <HelpCircle size={16} className="text-indigo-600" /> Before I build, {questions.length === 1 ? 'one question' : `${questions.length} questions`}
+                <HelpCircle size={16} className="text-indigo-600" /> {(round ?? 1) > 1 ? `Your answers raised ${questions.length === 1 ? 'a follow-up question' : `${questions.length} follow-up questions`}` : `Before I build, ${questions.length === 1 ? 'one question' : `${questions.length} questions`}`}
               </div>
               <p className="mt-0.5 text-[12.5px] text-slate-500">Claude puts your answers on the flowchart (and in the app instructions, so you won’t be asked again), then carries on building.</p>
               <div className="mt-3 space-y-4">

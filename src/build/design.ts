@@ -313,7 +313,9 @@ export async function applyAnswers(
   project: Project,
   analysis: FlowAnalysis,
   answers: { question: string; answer: string }[],
-): Promise<{ actions: AIAction[]; changes: string[]; analysis: FlowAnalysis }> {
+  round = 1,
+  maxRounds = 3,
+): Promise<{ actions: AIAction[]; changes: string[]; analysis: FlowAnalysis; questions: DesignQuestion[] }> {
   if (!ai.json) throw new Error('No AI connected')
   const prompt = `You studied the flowchart below and asked the user some questions before building their application. They have answered. Now update the flowchart so it reflects every answer, and update your analysis.
 
@@ -333,13 +335,15 @@ Edit the flowchart:
 
 Then revise the analysis: fold the answers into steps, decisions, inputs and outputs; remove the gaps they settle; keep the same workflow ids.
 
+Follow-up questions (this was round ${round} of at most ${maxRounds}): ask only when an answer itself opens a new decision that would materially change how the app works and that you can't settle sensibly yourself (for example the user chose "flag items over a threshold" but gave no threshold). Never ask again anything already answered, here or under "Decisions made before building" in the app instructions, and never ask about minor details: make a sensible assumption and add it to "assumptions" instead.${round >= maxRounds ? ' This is the last round: return "questions": [] and assume.' : ' Usually return "questions": [].'} Each question offers 2 to 4 short concrete answers and marks the one you recommend.
+
 Reply with only one JSON object:
-{"actions": [Action], "changes": string[] (one short plain-language line per change, e.g. "Reconcile Cash: items over $1,000 are now flagged"), "analysis": {"workflows": [{"id": string, "goal": string, "inputs": string[], "steps": [{"block": string, "does": string, "needs": string, "produces": string}], "decisions": [{"block": string, "condition": string, "paths": string[]}], "outputs": [{"block": string, "contents": string}], "gaps": string[], "assumptions": string[]}]}}
+{"questions": [{"question": string, "options": string[], "recommended": number}], "actions": [Action], "changes": string[] (one short plain-language line per change, e.g. "Reconcile Cash: items over $1,000 are now flagged"), "analysis": {"workflows": [{"id": string, "goal": string, "inputs": string[], "steps": [{"block": string, "does": string, "needs": string, "produces": string}], "decisions": [{"block": string, "condition": string, "paths": string[]}], "outputs": [{"block": string, "contents": string}], "gaps": string[], "assumptions": string[]}]}}
 Each Action is an object with "kind" (addBlock, updateBlock or connect) plus only the fields that kind uses:
 - updateBlock: "id", and any of "name", "instructions", "considerations", "fields" (array of {"key","value"})
 - addBlock: "ref", "block_type" (document|process|output|connector|ui|decision), "name", "instructions", optional "considerations", "fields", "near" (an existing block id to place it next to)
 - connect: "source", "target" (block ids or refs), optional "label" (e.g. "Yes"/"No" from a Decision)`
-  const res = await ai.json<{ actions?: unknown; changes?: unknown; analysis?: { workflows?: unknown } }>(prompt, { depth: 'deep' })
+  const res = await ai.json<{ actions?: unknown; changes?: unknown; analysis?: { workflows?: unknown }; questions?: unknown }>(prompt, { depth: 'deep' })
   const nulls: RawAction = { kind: 'updateBlock', ref: null, id: null, source: null, target: null, label: null, near: null, block_type: null, name: null, instructions: null, considerations: null, fields: null, text: null, mode: null, ids: null, for_refs: null }
   const actions = (Array.isArray(res?.actions) ? res.actions : [])
     .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object' && ['addBlock', 'updateBlock', 'connect'].includes(str((a as { kind?: unknown }).kind)))
@@ -368,7 +372,22 @@ Each Action is an object with "kind" (addBlock, updateBlock or connect) plus onl
     changes: strList(res?.changes, 12),
     // the questions are settled: never carry them forward
     analysis: { workflows: revised.length ? revised : analysis.workflows, questions: [] },
+    questions: round >= maxRounds ? [] : cleanQuestionList(res?.questions, answers),
   }
+}
+
+/** Validates questions, dropping any that repeat one just answered. */
+function cleanQuestionList(raw: unknown, answered: { question: string }[]): DesignQuestion[] {
+  const seen = new Set(answered.map((a) => a.question.trim().toLowerCase()))
+  return (Array.isArray(raw) ? raw : [])
+    .filter((q): q is Record<string, unknown> => !!q && typeof q === 'object' && !!str((q as { question?: unknown }).question).trim())
+    .map((q) => {
+      const options = strList(q.options, 4)
+      const rec = typeof q.recommended === 'number' && q.recommended >= 0 && q.recommended < options.length ? q.recommended : undefined
+      return { question: str(q.question).trim(), options, recommended: rec }
+    })
+    .filter((q) => !seen.has(q.question.toLowerCase()))
+    .slice(0, 3)
 }
 
 /* ----------------------------- 3. review ----------------------------- */
