@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowLeft, Check, Info, Lock, Monitor, RefreshCw, RotateCcw, Tablet, Workflow } from 'lucide-react'
+import { ArrowLeft, Check, Info, Lock, Monitor, RefreshCw, RotateCcw, Sparkles, Tablet, Workflow } from 'lucide-react'
 import type { AppSpec } from '../build/spec'
 import GeneratedApp, { type AppInfo } from './GeneratedApp'
 import { useIsMobile } from '../lib/useIsMobile'
@@ -8,6 +8,9 @@ import type { AIProvider } from '../ai/types'
 interface Props {
   spec: AppSpec
   stale: boolean
+  /** Designed by an older Flowbuild: can be upgraded in place */
+  outdated?: boolean
+  onUpgrade?: () => void
   onBack: () => void
   onUpdate: () => void
   onRebuildFull: () => void
@@ -16,8 +19,9 @@ interface Props {
   app?: AppInfo
 }
 
-export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildFull, storageKey, ai, app }: Props) {
+export default function PreviewShell({ spec, stale, outdated, onUpgrade, onBack, onUpdate, onRebuildFull, storageKey, ai, app }: Props) {
   const [device, setDevice] = useState<'desktop' | 'tablet'>('desktop')
+  const [later, setLater] = useState(false)
   const [info, setInfo] = useState(false)
   const mobile = useIsMobile()
   const slug = spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
@@ -106,6 +110,20 @@ export default function PreviewShell({ spec, stale, onBack, onUpdate, onRebuildF
           )}
         </div>
       </header>
+      {outdated && onUpgrade && !later && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-indigo-100 bg-indigo-50 px-4 py-2 text-[12.5px] text-indigo-950">
+          <Sparkles size={15} className="shrink-0 text-indigo-600" />
+          <span className="min-w-0 flex-1">
+            <b className="font-semibold">This app was designed by an earlier Flowbuild.</b> Upgrade it to follow your flowchart more closely: tables grouped the way your blocks ask, your decision words, simple decisions judged without a Claude request, and a list of anything the app can’t do exactly. Sample files, results and review decisions are kept.
+          </span>
+          <button onClick={() => setLater(true)} className="shrink-0 rounded-lg px-2 py-1 text-indigo-700 hover:bg-indigo-100">
+            Not now
+          </button>
+          <button onClick={onUpgrade} className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700">
+            Upgrade design
+          </button>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1 justify-center md:p-5">
         <div
           className="flex min-h-0 w-full flex-col overflow-hidden bg-white transition-[max-width] duration-300 md:rounded-2xl md:border md:border-slate-300/70 md:shadow-[0_20px_50px_-20px_rgba(15,23,42,.35)]"

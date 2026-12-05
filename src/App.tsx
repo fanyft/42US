@@ -16,7 +16,7 @@ import { HostedClaudeProvider } from './ai/hosted'
 import { suggestionsFor } from './ai/mock'
 import type { ChatMessage, Proposal, Scope } from './ai/types'
 import { compileApp, fingerprint, updateApp, type AppSpec } from './build/spec'
-import { analyzeFlow, applyAnswers, designApp, generateSampleInputs, reviewDesign, skillsBrief, type FlowAnalysis } from './build/design'
+import { DESIGN_VERSION, analyzeFlow, applyAnswers, designApp, generateSampleInputs, reviewDesign, skillsBrief, type FlowAnalysis } from './build/design'
 import { extractText } from './build/fileText'
 import TopBar from './components/TopBar'
 import BlockLibrary from './components/BlockLibrary'
@@ -43,6 +43,9 @@ interface AppProps {
   /** Open the AI assistant ready for a description (new "Describe it to AI" project) */
   startWithAI?: boolean
 }
+
+/** A workflow Claude designed with an older version of Flowbuild's design pass */
+const designOutdated = (w: AppSpec['workflows'][number]) => !!w.design && (w.design.version ?? 1) < DESIGN_VERSION
 
 export default function App({ projectId, projectsMenu, onSaved, startWithAI }: AppProps) {
   const store = useProject(projectId, onSaved)
@@ -108,6 +111,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     times?: { analyze?: number; design?: number; review?: number; sample?: number }
     analysis?: FlowAnalysis
     fixes?: string[]
+    /** Redesigning an app made by an older Flowbuild, keeping its sample files and results */
+    upgrade?: boolean
   } | null>(null)
   const continueBuild = useRef<(() => void) | null>(null)
   const [upToDate, setUpToDate] = useState(false)
@@ -137,6 +142,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
   const activeWorkflow = useMemo(() => workflowOf(selectedNode?.id, project), [selectedNode?.id, project])
   const effectiveScope: Scope = scope === 'block' && !selectedBlock ? (activeWorkflow ? 'workflow' : 'app') : scope === 'workflow' && !activeWorkflow ? 'app' : scope
   const stale = !!built && built.fingerprint !== fingerprint(effective)
+  /** Built by an older Flowbuild: Claude can redesign it in place to get newer features */
+  const outdated = !!built && provider.name === 'Claude' && built.workflows.some(designOutdated)
 
   // Follow selection: block selected → block scope + properties tab
   const lastSel = useRef<string | undefined>(undefined)
@@ -443,10 +450,11 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
    * already carries the answers and the analysis is reused, so Claude doesn't study it again.
    */
   const build = (
-    mode: 'update' | 'rebuild' | 'redesign' = 'update',
+    mode: 'update' | 'rebuild' | 'redesign' | 'upgrade' = 'update',
     instructionsOverride?: string,
-    resume?: { project: Project; analysis: FlowAnalysis; startedAt: number; analyzeSecs?: number; changes: string[]; error?: string; designing?: string[] },
+    resume?: { project: Project; analysis: FlowAnalysis; startedAt: number; analyzeSecs?: number; changes: string[]; error?: string; designing?: string[]; upgrade?: boolean },
   ) => {
+    const upgrading = mode === 'upgrade' || !!resume?.upgrade
     if (preview) setPreview(null)
     if (!(resume?.project ?? project).nodes.some(isBlock)) {
       setTab('assistant')
@@ -462,9 +470,9 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     let spec: AppSpec
     let buildMode: 'build' | 'update' | 'rebuild'
     let redesign: Set<string> | undefined
-    if (built && (mode === 'update' || mode === 'redesign')) {
+    if (built && (mode === 'update' || mode === 'redesign' || mode === 'upgrade')) {
       spec = updateApp(built, clean, messages, mode === 'redesign')
-      if (!spec.changes?.length && !resume) {
+      if (!spec.changes?.length && !resume && !upgrading) {
         // Nothing the app depends on changed (e.g. blocks were only moved): say so instead of silently skipping Claude
         const same = { ...built, fingerprint: spec.fingerprint }
         setBuilt(same)
@@ -480,6 +488,8 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         const w = spec.workflows.find((x) => x.id === id || x.steps.some((st) => st.id === id))
         if (w) redesign.add(w.id)
       }
+      // An upgrade redesigns every workflow an older Flowbuild designed
+      if (upgrading) for (const w of spec.workflows) if (designOutdated(w)) redesign.add(w.id)
     } else {
       if (mode === 'rebuild') removeKey(appStateKey(projectId))
       spec = compileApp(clean, messages)
@@ -495,7 +505,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     setBuilding({
       spec, mode: buildMode, pending: needsAI, ai: needsAI, startedAt, designing, noAiReason: ai ? undefined : aiStatus.reason,
       stage: !needsAI ? 'done' : resumed ? 'designing' : 'analyzing', stageStartedAt: Date.now(), times: resume ? { analyze: resume.analyzeSecs } : {},
-      analysis: resumed, answerChanges: resume?.changes, answerError: resume?.error,
+      analysis: resumed, answerChanges: resume?.changes, answerError: resume?.error, upgrade: upgrading || undefined,
     })
     continueBuild.current = null
     if (!needsAI) return
@@ -538,18 +548,22 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
       const t3 = Date.now()
       patch({ spec: reviewed, stage: 'sampling', stageStartedAt: t3, fixes, times: { review: times.review } })
       let withSamples = reviewed
-      try {
-        withSamples = await generateSampleInputs(ai!, clean, reviewed, analysis, redesign, (msg) => seq === buildSeq.current && patch({ sampleProgress: msg }), skillText)
-        times.sample = secsSince(t3)
-      } catch {
-        /* the app still works with the built-in sample files */
-      }
+      // An upgrade keeps the sample files a workflow already has (and so its answer key and results)
+      const sampleIds = upgrading ? new Set(reviewed.workflows.filter((w) => (!redesign || redesign.has(w.id)) && !w.sampleKit).map((w) => w.id)) : redesign
+      if (!sampleIds || sampleIds.size)
+        try {
+          withSamples = await generateSampleInputs(ai!, clean, reviewed, analysis, sampleIds, (msg) => seq === buildSeq.current && patch({ sampleProgress: msg }), skillText)
+          times.sample = secsSince(t3)
+        } catch {
+          /* the app still works with the built-in sample files */
+        }
       if (seq !== buildSeq.current) return
       const total = secsSince(startedAt)
       const parts = [times.analyze !== undefined && `study ${times.analyze}s`, `design ${times.design}s`, times.review !== undefined && `review ${times.review}s`, times.sample !== undefined && `sample data ${times.sample}s`].filter(Boolean).join(', ')
       const kits = withSamples.workflows.filter((w) => w.sampleKit && (!redesign || redesign.has(w.id)))
       const notes = [
         `Designed by Claude in ${total}s (${parts}) from your flowchart, connections and instructions.`,
+        ...(upgrading ? ['Upgraded to the current design: sample files, results and review decisions were kept.'] : []),
         ...(fixes.length ? [`Claude’s review fixed: ${fixes.join('; ')}`] : []),
         ...withSamples.workflows.filter((w) => (!redesign || redesign.has(w.id)) && w.design?.limits?.length).map((w) => `Not exactly as the flowchart asks (${w.name}): ${w.design!.limits!.join('; ')}`),
         ...(kits.length ? [`Claude created ${kits.reduce((n, w) => n + w.sampleKit!.files.length, 0)} sample input file(s) with ${kits.reduce((n, w) => n + w.sampleKit!.expected.length, 0)} planted issue(s) to find.`] : []),
@@ -615,7 +629,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     }
     if (seq !== buildSeq.current) return
     store.update(() => next)
-    const resume = { project: next, analysis, startedAt: b.startedAt ?? Date.now(), analyzeSecs: b.times?.analyze, changes, error, designing: b.designing }
+    const resume = { project: next, analysis, startedAt: b.startedAt ?? Date.now(), analyzeSecs: b.times?.analyze, changes, error, designing: b.designing, upgrade: b.upgrade }
     const mode = b.mode === 'rebuild' ? 'rebuild' : 'update'
     if (followUps.length) {
       // The answers opened something new: ask about it (the flowchart already has this round's answers)
@@ -898,7 +912,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
         )}
       </div>
 
-      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} ai={provider.name === 'Claude' ? provider : undefined} app={{ appName: project.appName, appInstructions: effective.appInstructions, templates: project.templates, skillsFor }} />}
+      {view === 'preview' && built && <PreviewShell spec={built} stale={stale} outdated={outdated} onUpgrade={() => build('upgrade')} onBack={() => setView('builder')} onUpdate={() => build('update')} onRebuildFull={() => build('rebuild')} storageKey={appStateKey(projectId)} ai={provider.name === 'Claude' ? provider : undefined} app={{ appName: project.appName, appInstructions: effective.appInstructions, templates: project.templates, skillsFor }} />}
 
       {skills.dialogs}
       <AppInstructionsDialog open={instrOpen} value={project.appInstructions} onClose={() => setInstrOpen(false)} onSave={(v) => store.update((p) => ({ ...p, appInstructions: v }))} />

@@ -41,6 +41,7 @@ export function StepList({ steps, accent, now }: { steps: StepTrace[]; accent: s
                 <>
                   <b className="font-medium text-slate-700">{t.path}</b>
                   {t.reason ? ` — ${t.reason}` : ''}
+                  {t.byRule && <span className="ml-1 rounded bg-slate-100 px-1 py-px text-[10.5px] font-medium text-slate-600">judged by its rule, no Claude request</span>}
                 </>
               )}
               {!t.path && t.summary && (

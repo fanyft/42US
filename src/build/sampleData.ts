@@ -45,9 +45,25 @@ export function plural(noun: string): string {
 /** "1 breach", "7 breaches" */
 export const countOf = (n: number, one: string, many = plural(one)) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
+/**
+ * The decision words the flowchart's review blocks use, for apps designed before Claude
+ * chose them: "Approve, reject, add a comment" → Approve / Reject.
+ */
+function wordsFromBlocks(wf: SpecWorkflow): Pick<Words, 'approve' | 'approved' | 'reject' | 'rejected'> | undefined {
+  const t = wf.steps
+    .filter((s) => s.type === 'ui')
+    .map((s) => `${s.fields.actions ?? ''} ${s.instructions}`)
+    .join(' ')
+    .toLowerCase()
+  if (!t.trim()) return undefined
+  const yes = /\baccept/.test(t) && !/\bapprov/.test(t) ? ['Accept', 'Accepted'] : ['Approve', 'Approved']
+  const no = /\breject/.test(t) ? ['Reject', 'Rejected'] : /\bdismiss/.test(t) ? ['Dismiss', 'Dismissed'] : /\bdecline/.test(t) ? ['Decline', 'Declined'] : undefined
+  return no ? { approve: yes[0], approved: yes[1], reject: no[0], rejected: no[1] } : undefined
+}
+
 export function wordsFor(wf: SpecWorkflow): Words {
   const one = metaFor(wf).itemNoun
-  const l = wf.design?.actionLabels
+  const l = wf.design?.actionLabels ?? wordsFromBlocks(wf)
   return {
     one,
     many: wf.design?.itemNounPlural || plural(one),

@@ -1,6 +1,6 @@
 import type { AIProvider } from '../ai/types'
 import type { SpecBlock, SpecWorkflow } from './spec'
-import type { Item } from './sampleData'
+import { plural, type Item } from './sampleData'
 import { ITEM_SHAPE, cleanItems, figureLabelsOf, str, strList, workflowBrief, type DecisionResult } from './design'
 import { formatAmount, runCalculations, type Calculation } from './calc'
 import { skillsPrompt, type SkillVersion } from '../lib/skills'
@@ -33,6 +33,8 @@ export interface StepTrace {
   error?: string
   /** Why a step didn't run (the other side of a decision) */
   skippedBecause?: string
+  /** Decision: judged by its rule in the app, without a Claude request */
+  byRule?: boolean
 }
 
 export interface StepOutput {
@@ -166,6 +168,30 @@ Reply with only one JSON object:
   }
 }
 
+const SEV = { low: 0, medium: 1, high: 2 }
+
+/**
+ * Applies a Decision's rule to the results so far, when the design gave it one: a count
+ * of results in the categories that matter. Returns nothing (so Claude judges it) when
+ * any result's category isn't one the design knows, since then the count can't be trusted.
+ */
+export function judgeByRule(wf: SpecWorkflow, blockId: string, outputs: Map<string, StepOutput>): { path: string; reason: string } | undefined {
+  const rule = wf.design?.decisionRules?.find((r) => r.block === blockId)
+  if (!rule) return undefined
+  const replaced = new Set([...outputs.values()].flatMap((o) => o.replaces))
+  const items = [...outputs.entries()].filter(([id]) => !replaced.has(id)).flatMap(([, o]) => o.items)
+  const known = new Set((wf.design?.categories ?? []).map((c) => c.toLowerCase()))
+  if (items.some((i) => !known.has(i.category.toLowerCase()))) return undefined
+  const counts = new Set(rule.categories.map((c) => c.toLowerCase()))
+  const n = items.filter((i) => counts.has(i.category.toLowerCase()) && (!rule.minSeverity || SEV[i.severity] >= SEV[rule.minSeverity])).length
+  const ok = rule.op === '>' ? n > rule.value : rule.op === '>=' ? n >= rule.value : rule.op === '<' ? n < rule.value : rule.op === '<=' ? n <= rule.value : n === rule.value
+  const noun = wf.design?.itemNoun ?? 'result'
+  return {
+    path: ok ? rule.then : rule.else,
+    reason: `${n} ${n === 1 ? noun : wf.design?.itemNounPlural || plural(noun)} in ${rule.categories.join(', ')}${rule.minSeverity ? ` (${rule.minSeverity} priority or above)` : ''}; the rule is ${rule.op} ${rule.value}`,
+  }
+}
+
 /** Judges one Decision block on the results so far. */
 async function runDecision(
   ai: AIProvider,
@@ -239,7 +265,9 @@ export async function runSteps(ai: AIProvider, app: { appName: string; appInstru
       emit()
       if (d) {
         try {
-          const r = await runDecision(ai, app, d, outputs, skillsOf(b.id))
+          const local = skillsOf(b.id).length ? undefined : judgeByRule(wf, b.id, outputs)
+          const r = local ?? (await runDecision(ai, app, d, outputs, skillsOf(b.id)))
+          if (local) t.byRule = true
           const chosen = d.paths.find((p) => (p.label || p.target).toLowerCase() === r.path.toLowerCase()) ?? d.paths.find((p) => p.label && r.path.toLowerCase().includes(p.label.toLowerCase()))
           decisions.push({ id: b.id, path: chosen?.label || r.path, reason: r.reason })
           Object.assign(t, { status: 'done', path: chosen ? `${chosen.label || 'Path'} → ${chosen.target}` : r.path, reason: r.reason })

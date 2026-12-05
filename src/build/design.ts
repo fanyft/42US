@@ -31,6 +31,28 @@ export interface WorkflowDesign {
   actionLabels?: ActionLabels
   /** Things the flowchart asks for that the app can't do exactly, and what was done instead */
   limits?: string[]
+  /** Decisions simple enough for the app to judge itself, without asking Claude */
+  decisionRules?: DecisionRule[]
+  /** How the design was made (older designs can be upgraded in place) */
+  version?: number
+}
+
+/** Bump when designs gain features an existing app can only get by being redesigned. */
+export const DESIGN_VERSION = 2
+
+/**
+ * A Decision that depends only on how many results the earlier steps found, e.g.
+ * "if any claim breaks a rule, review it". Only results in the listed categories count,
+ * so "checked and allowed" notes can't trip it.
+ */
+export interface DecisionRule {
+  block: string
+  categories: string[]
+  minSeverity?: 'low' | 'medium' | 'high'
+  op: '>' | '>=' | '=' | '<' | '<='
+  value: number
+  then: string
+  else: string
 }
 
 export interface ActionLabels {
@@ -148,9 +170,10 @@ Also design:
 - "actionLabels": the words for the reviewer's two decisions on a result, taken from the UI blocks (e.g. "actions: Approve, reject" → {"approve":"Approve","approved":"Approved","reject":"Reject","rejected":"Rejected"}; for false alarms that are set aside, "Dismiss"/"Dismissed" may fit). Default Approve / Reject.
 - "itemNounPlural": the plural of "itemNoun".
 - "limits": see the rule above (empty when everything the flowchart asks for is done exactly).
+- "decisionRules": for each Decision block whose condition depends ONLY on how many results the earlier steps found (e.g. "if any claim breaks a rule, send it for review"), a rule the app can apply itself without asking Claude: "categories" = the result categories that count (never categories for things that checked out or are allowed), optional "minSeverity", a comparison ("op" and "value", e.g. ">" 0), and the path labels to take when it's true ("then") and false ("else"), exactly as labelled on the flowchart. Leave out any decision that needs judgment (materiality, comparing amounts, reading documents, a skill attached to it).
 
 Reply with only one JSON object:
-{"theme": {"accent": string, "nav": "sidebar"|"top"}, "workflows": [{"id": string, "understanding": string[], "questions": [{"question": string, "options": string[], "recommended": number (index of the option you recommend)}], "itemNoun": string (singular), "itemNounPlural": string, "actionLabels": {"approve": string, "approved": string, "reject": string, "rejected": string}, "limits": string[], "accept": string (file types accepted), "sampleFiles": string[], "categories": string[], "columns": [{"key": string, "label": string, "align"?: "right"}], "summary": string, "sampleFigures": {string: string}, "pages": [{"id": string (short slug), "name": string, "purpose": string (why this page exists, one sentence), "intro": string (one or two sentences shown to the end user), "fromBlocks": string[] (ids of UI blocks it fulfils), "sections": [Section]}], "items": [${ITEM_SHAPE}]}]}`
+{"theme": {"accent": string, "nav": "sidebar"|"top"}, "workflows": [{"id": string, "understanding": string[], "questions": [{"question": string, "options": string[], "recommended": number (index of the option you recommend)}], "itemNoun": string (singular), "itemNounPlural": string, "actionLabels": {"approve": string, "approved": string, "reject": string, "rejected": string}, "limits": string[], "decisionRules": [{"block": string (decision block id), "categories": string[], "minSeverity"?: "low"|"medium"|"high", "op": ">"|">="|"="|"<"|"<=", "value": number, "then": string, "else": string}], "accept": string (file types accepted), "sampleFiles": string[], "categories": string[], "columns": [{"key": string, "label": string, "align"?: "right"}], "summary": string, "sampleFigures": {string: string}, "pages": [{"id": string (short slug), "name": string, "purpose": string (why this page exists, one sentence), "intro": string (one or two sentences shown to the end user), "fromBlocks": string[] (ids of UI blocks it fulfils), "sections": [Section]}], "items": [${ITEM_SHAPE}]}]}`
 }
 
 export const str = (v: unknown, d = '') => (typeof v === 'string' ? v : d)
@@ -202,7 +225,26 @@ function cleanDesign(raw: Record<string, unknown> | undefined, w: SpecWorkflow):
     itemNounPlural: str(raw.itemNounPlural) || undefined,
     actionLabels: cleanLabels(raw.actionLabels),
     limits: strList(raw.limits, 8),
+    decisionRules: cleanRules(raw.decisionRules, w),
+    version: DESIGN_VERSION,
   }
+}
+
+function cleanRules(v: unknown, w: SpecWorkflow): DecisionRule[] {
+  return (Array.isArray(v) ? v : [])
+    .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
+    .map((r): DecisionRule | null => {
+      const d = w.decisions.find((x) => x.block.id === str(r.block))
+      const labels = d?.paths.map((p) => p.label.toLowerCase()) ?? []
+      const op = ['>', '>=', '=', '<', '<='].includes(str(r.op)) ? (str(r.op) as DecisionRule['op']) : null
+      const value = typeof r.value === 'number' ? r.value : Number(r.value)
+      const categories = strList(r.categories, 20)
+      const sev = str(r.minSeverity)
+      // only rules the app can apply exactly: a real decision, both its paths, a comparison and the categories that count
+      if (!d || !op || !Number.isFinite(value) || !categories.length || !labels.includes(str(r.then).toLowerCase()) || !labels.includes(str(r.else).toLowerCase())) return null
+      return { block: d.block.id, categories, minSeverity: sev === 'low' || sev === 'medium' || sev === 'high' ? sev : undefined, op, value, then: str(r.then), else: str(r.else) }
+    })
+    .filter((r): r is DecisionRule => !!r)
 }
 
 function cleanLabels(v: unknown): ActionLabels | undefined {
