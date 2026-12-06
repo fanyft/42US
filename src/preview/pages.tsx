@@ -22,11 +22,11 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
-import { countOf, metaFor, wordsFor, type Item, type Words } from '../build/sampleData'
+import { countOf, metaFor, overrideOf, toneOf, wordsFor, type Item, type Words } from '../build/sampleData'
 import { sampleFileName } from '../build/files'
 import { firstResultPage, templateOf, uploadPage, useApp } from './state'
 import { StepList } from './StepList'
-import { sumOnce } from './sections'
+import { groupTotal } from './sections'
 
 /* ---------------------------- shared ---------------------------- */
 
@@ -56,9 +56,28 @@ export function Btn({ children, onClick, primary, disabled, small }: { children:
   )
 }
 
-const sevColor = { high: '#dc2626', medium: '#d97706', low: '#64748b' }
+const TONE = {
+  problem: { color: '#dc2626', label: 'A problem' },
+  attention: { color: '#d97706', label: 'Needs a look' },
+  good: { color: '#16a34a', label: 'Looks fine' },
+  neutral: { color: '#64748b', label: 'For information' },
+}
 
-export function StatusBadge({ status, words }: { status: Item['status']; words?: Pick<Words, 'approved' | 'rejected'> }) {
+/** A result's decision. overrides names the step's own verdict when the reviewer decided against it. */
+export function StatusBadge({ status, words, overrides }: { status: Item['status']; words?: Pick<Words, 'approved' | 'rejected'>; overrides?: string }) {
+  const badge = <DecisionBadge status={status} words={words} />
+  if (!overrides) return badge
+  return (
+    <span className="inline-flex shrink-0 flex-col items-end gap-0.5">
+      {badge}
+      <span className="whitespace-nowrap text-[10.5px] font-medium text-violet-700" title={`The reviewer decided against the step’s “${overrides}”`}>
+        Overrides “{overrides}”
+      </span>
+    </span>
+  )
+}
+
+function DecisionBadge({ status, words }: { status: Item['status']; words?: Pick<Words, 'approved' | 'rejected'> }) {
   if (status === 'approved')
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-semibold text-green-700">
@@ -159,7 +178,7 @@ export function SourceNote({ wf }: { wf: SpecWorkflow }) {
                 <details>
                   <summary className="cursor-pointer font-semibold">
                     Score: found {s.grade.result.score} of {kit?.expected.length ?? s.grade.result.found.length} planted issues
-                    {s.grade.result.extra ? `, plus ${s.grade.result.extra} result${s.grade.result.extra === 1 ? '' : 's'} not in the answer key` : ''}
+                    {s.grade.result.extra ? `, plus ${s.grade.result.extra} possible false alarm${s.grade.result.extra === 1 ? '' : 's'} (problems raised that the answer key doesn’t list)` : ', with no false alarms'}
                   </summary>
                   <ul className="mt-1 space-y-0.5">
                     {s.grade.result.found.map((f, i) => (
@@ -467,7 +486,7 @@ export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf
                   className={`rounded-xl border bg-white p-3.5 transition ${active === it.id ? 'border-slate-300 shadow-md' : 'border-slate-200'} ${it.status === 'dismissed' ? 'opacity-60' : ''}`}
                 >
                   <div className="flex items-start gap-2.5">
-                    <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ background: sevColor[it.severity] }} title={`${it.severity} priority`} />
+                    <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ background: TONE[toneOf(wf, it)].color }} title={TONE[toneOf(wf, it)].label} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="text-[13.5px] font-semibold text-slate-800">{it.title}</span>
@@ -507,7 +526,7 @@ export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf
                         </>
                       )}
                     </div>
-                    <StatusBadge status={it.status} words={words} />
+                    <StatusBadge status={it.status} words={words} overrides={overrideOf(wf, it)} />
                   </div>
                   {editing !== it.id && (
                     <div className="mt-2.5 flex gap-1.5 pl-[18px]">
@@ -760,7 +779,6 @@ export function ItemsTable({ wf, items, compact, columnKeys, groupBy }: { wf: Sp
   const cols = picked.length ? picked : compact ? meta.columns.slice(0, 3) : meta.columns
   const [editing, setEditing] = useState<string>()
   const [draft, setDraft] = useState('')
-  const amountCol = cols.find((c) => c.align === 'right')
   const statusName = (st: Item['status']) => (st === 'approved' ? words.approved : st === 'dismissed' ? words.rejected : 'Open')
   const groupOf = (it: Item): string =>
     groupBy === 'category' ? it.category : groupBy === 'severity' ? `${it.severity[0].toUpperCase()}${it.severity.slice(1)} priority` : groupBy === 'status' ? statusName(it.status) : String(it.cols?.[groupBy ?? ''] ?? '—')
@@ -806,7 +824,7 @@ export function ItemsTable({ wf, items, compact, columnKeys, groupBy }: { wf: Sp
         </td>
       ))}
       <td className="px-3.5 py-2.5">
-        <StatusBadge status={it.status} words={words} />
+        <StatusBadge status={it.status} words={words} overrides={overrideOf(wf, it)} />
       </td>
       <td className="whitespace-nowrap px-3.5 py-2 text-right">
         <span className="inline-flex gap-1">
@@ -857,7 +875,10 @@ export function ItemsTable({ wf, items, compact, columnKeys, groupBy }: { wf: Sp
             {name !== null && (
               <tr className="border-t border-slate-200 bg-slate-50/70">
                 <td colSpan={span} className="px-3.5 py-2 text-[12px] font-semibold text-slate-700">
-                  {name} <span className="font-normal text-slate-500">· {countOf(list.length, words.one, words.many)}{amountCol ? ` · ${amountCol.label} ${sumOnce(list, amountCol.key).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}</span>
+                  {name} <span className="font-normal text-slate-500">· {countOf(list.length, words.one, words.many)}{(() => {
+                    const t = groupTotal(cols, list)
+                    return t ? ` · ${t.label} ${t.text}` : ''
+                  })()}</span>
                 </td>
               </tr>
             )}

@@ -2,8 +2,8 @@ import { useState, type ReactNode } from 'react'
 import { AlertTriangle, Check, CheckCircle2, Circle, FileWarning, MinusCircle, PenLine, Sparkles, XCircle } from 'lucide-react'
 import type { SpecPage, SpecWorkflow } from '../build/spec'
 import type { Section, SectionWidth, ValueRef } from '../build/sections'
-import type { Item } from '../build/sampleData'
-import { metaFor, wordsFor } from '../build/sampleData'
+import type { Column, Item } from '../build/sampleData'
+import { metaFor, overrideOf, wordsFor } from '../build/sampleData'
 import { useApp, type WfState } from './state'
 import { Btn, DocumentViewer, ItemsTable, OutputsPage, PageHeader, ReviewPage, SourceNote, StatusBadge, UploadPage } from './pages'
 
@@ -54,6 +54,33 @@ export function sumOnce(items: Item[], column: string): number {
     t += Math.abs(n)
   }
   return t
+}
+
+/** How a column's values read: its stated format, or what the values look like. */
+export function columnFormat(col: Column, items: Item[]): NonNullable<Column['format']> {
+  if (col.format) return col.format
+  const raw = items.map((i) => String(i.cols?.[col.key] ?? '')).filter((v) => v.trim())
+  if (!raw.length || raw.some((v) => toNumber(v) === null)) return 'text'
+  if (raw.some((v) => v.includes('%'))) return 'percent'
+  if (raw.some((v) => /[$€£¥]|\.\d{2}\b/.test(v))) return 'money'
+  return 'number'
+}
+
+/**
+ * The column a group's subtotal adds up, and the subtotal in that column's format, or
+ * null when no shown column makes sense to add (scores, ratings, percentages, text).
+ */
+export function groupTotal(cols: Column[], items: Item[]): { label: string; text: string } | null {
+  const NOT_ADDED = /\b(score|rating|rank|grade|age|year|level|id|no\.?|#|band|tier|priority)\b/i
+  for (const c of cols) {
+    if (c.align !== 'right' || c.total === false) continue
+    const f = columnFormat(c, items)
+    if (f === 'text' || f === 'percent') continue
+    if (c.total !== true && f === 'number' && NOT_ADDED.test(`${c.label} ${c.key.replace(/([a-z])([A-Z])/g, '$1 $2')}`)) continue
+    const n = sumOnce(items, c.key)
+    return { label: c.label, text: f === 'money' ? money(n) : n.toLocaleString('en-US', { maximumFractionDigits: 2 }) }
+  }
+  return null
 }
 
 function figuresOf(wf: SpecWorkflow, s: WfState): Record<string, string> {
@@ -262,7 +289,7 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
               <div key={it.id} className="rounded-xl border border-slate-200 p-3">
                 <div className="flex items-center gap-2">
                   <span className="flex-1 text-[13px] font-semibold text-slate-800">{it.title}</span>
-                  <StatusBadge status={it.status} words={wordsFor(wf)} />
+                  <StatusBadge status={it.status} words={wordsFor(wf)} overrides={overrideOf(wf, it)} />
                 </div>
                 <div className="mt-2 grid gap-2 md:grid-cols-2">
                   {[
@@ -452,7 +479,7 @@ function RecordsSection({ wf, title, fields }: { wf: SpecWorkflow; title?: strin
                 <div className="text-[13.5px] font-semibold text-slate-800">{it.title}</div>
                 <div className="text-[11.5px] text-slate-400">{it.location}</div>
               </div>
-              <StatusBadge status={it.status} words={wordsFor(wf)} />
+              <StatusBadge status={it.status} words={wordsFor(wf)} overrides={overrideOf(wf, it)} />
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2">
               {shown.map((c) => (

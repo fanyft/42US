@@ -387,7 +387,7 @@ function TestResultView({ r }: { r: SkillTestResult }) {
               {s.grade.score} <span className="text-[13px] font-normal text-slate-500">of {r.expected.length} found</span>
             </div>
             <div className="text-[11.5px] text-slate-500">
-              {s.itemCount} result{s.itemCount === 1 ? '' : 's'} · {s.grade.extra} not in the answer key · {Math.round(s.ms / 1000)}s
+              {s.itemCount} result{s.itemCount === 1 ? '' : 's'} · {s.grade.extra} possible false alarm{s.grade.extra === 1 ? '' : 's'} · {Math.round(s.ms / 1000)}s
             </div>
           </div>
         ))}

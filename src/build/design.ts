@@ -4,7 +4,7 @@ import { skillsPrompt, type SkillVersion } from '../lib/skills'
 import type { Project, ProjectTemplate } from '../types'
 import type { AppSpec, SpecBlock, SpecPage, SpecWorkflow } from './spec'
 import { SECTION_CATALOG, cleanSection, figureKeys, type Section } from './sections'
-import type { Item } from './sampleData'
+import { overrideOf, wordsFor, type Column, type Item } from './sampleData'
 
 /**
  * What Claude designs for one workflow: how it understood the workflow, what the
@@ -18,7 +18,7 @@ export interface WorkflowDesign {
   accept: string
   sampleFiles: string[]
   categories: string[]
-  columns: { key: string; label: string; align?: 'right' }[]
+  columns: Column[]
   items: DesignItem[]
   /** Claude's page plan for this workflow */
   pages: PlannedPage[]
@@ -27,6 +27,10 @@ export interface WorkflowDesign {
   summary?: string
   /** Plural of itemNoun ("breaches") */
   itemNounPlural?: string
+  /** What each category means for the reviewer: a problem, something to look at, a good outcome, or neutral */
+  categoryTones?: Record<string, CategoryTone>
+  /** Categories whose result already amounts to one of the reviewer's decisions ("Decline" → reject) */
+  categoryVerdicts?: Record<string, 'approve' | 'reject'>
   /** The words the reviewer uses for the two decisions, from the UI blocks */
   actionLabels?: ActionLabels
   /** Things the flowchart asks for that the app can't do exactly, and what was done instead */
@@ -38,7 +42,7 @@ export interface WorkflowDesign {
 }
 
 /** Bump when designs gain features an existing app can only get by being redesigned. */
-export const DESIGN_VERSION = 2
+export const DESIGN_VERSION = 3
 
 /**
  * A Decision that depends only on how many results the earlier steps found, e.g.
@@ -164,16 +168,18 @@ Also design:
 - "understanding": 3 to 6 short plain-language bullets: what comes in, what each Process step checks or produces (in the user's terms), how each Decision is evaluated and where its paths go, what each Output contains, and how the pages you chose serve the user.
 - "questions": only for decisions that would materially change how the app works and that the flowchart and instructions don't settle (0 to 4; usually 0 to 2). For anything minor, make a sensible choice yourself and say so in "understanding" instead of asking. Each question offers 2 to 4 short concrete answers and marks the one you recommend. Questions already answered under "Decisions made before building" in the overall instructions are settled: follow those answers and never ask them again. Even when you ask questions, still design the whole app using your recommended answers.
 - Results ("items") must be exactly what the Process steps say to check, find, extract, compare or calculate, in the user's terminology. 6 to 9 realistic, clearly fictional, internally consistent sample results with a mix of severities and categories.
-- 3 to 6 table "columns" with short camelCase keys; amounts in their own column with "align":"right". Section "columns"/"fields"/"leftColumn"/"rightColumn"/"measure.column" must use these keys.
+- 3 to 6 table "columns" with short camelCase keys; amounts in their own column with "align":"right". Give each column a "format" (money for currency amounts, number for counts, durations and scores, percent, or text) and "total": true only when adding the column up across rows means something (amounts, minutes, hours), false for scores, ratings, ranks, ages and years. Section "columns"/"fields"/"leftColumn"/"rightColumn"/"measure.column" must use these keys.
 - "sampleFigures": a value for every figure key your sections use, consistent with the sample results.
 - "theme" for the whole app: "accent" (a hex colour that suits the subject and any design instructions) and "nav" ("sidebar" or "top").
 - "actionLabels": the words for the reviewer's two decisions on a result, taken from the UI blocks (e.g. "actions: Approve, reject" → {"approve":"Approve","approved":"Approved","reject":"Reject","rejected":"Rejected"}; for false alarms that are set aside, "Dismiss"/"Dismissed" may fit). Default Approve / Reject.
 - "itemNounPlural": the plural of "itemNoun".
+- "categoryTones": for each category, what it means to the reviewer: "problem" (an error, breach or rejection), "attention" (needs a person to look or discuss, but isn't wrong), "good" (passed, accepted, ready) or "neutral". The app colours results by it.
+- "categoryVerdicts": for categories whose result already amounts to one of the reviewer's decisions, which one, e.g. {"Accept": "approve", "Decline": "reject"}. Leave out categories that need a person to decide. When the reviewer decides the other way, the app shows it as an override.
 - "limits": see the rule above (empty when everything the flowchart asks for is done exactly).
 - "decisionRules": for each Decision block whose condition depends ONLY on how many results the earlier steps found (e.g. "if any claim breaks a rule, send it for review"), a rule the app can apply itself without asking Claude: "categories" = the result categories that count (never categories for things that checked out or are allowed), optional "minSeverity", a comparison ("op" and "value", e.g. ">" 0), and the path labels to take when it's true ("then") and false ("else"), exactly as labelled on the flowchart. Leave out any decision that needs judgment (materiality, comparing amounts, reading documents, a skill attached to it).
 
 Reply with only one JSON object:
-{"theme": {"accent": string, "nav": "sidebar"|"top"}, "workflows": [{"id": string, "understanding": string[], "questions": [{"question": string, "options": string[], "recommended": number (index of the option you recommend)}], "itemNoun": string (singular), "itemNounPlural": string, "actionLabels": {"approve": string, "approved": string, "reject": string, "rejected": string}, "limits": string[], "decisionRules": [{"block": string (decision block id), "categories": string[], "minSeverity"?: "low"|"medium"|"high", "op": ">"|">="|"="|"<"|"<=", "value": number, "then": string, "else": string}], "accept": string (file types accepted), "sampleFiles": string[], "categories": string[], "columns": [{"key": string, "label": string, "align"?: "right"}], "summary": string, "sampleFigures": {string: string}, "pages": [{"id": string (short slug), "name": string, "purpose": string (why this page exists, one sentence), "intro": string (one or two sentences shown to the end user), "fromBlocks": string[] (ids of UI blocks it fulfils), "sections": [Section]}], "items": [${ITEM_SHAPE}]}]}`
+{"theme": {"accent": string, "nav": "sidebar"|"top"}, "workflows": [{"id": string, "understanding": string[], "questions": [{"question": string, "options": string[], "recommended": number (index of the option you recommend)}], "itemNoun": string (singular), "itemNounPlural": string, "categoryTones": {string: "problem"|"attention"|"good"|"neutral"}, "categoryVerdicts": {string: "approve"|"reject"}, "actionLabels": {"approve": string, "approved": string, "reject": string, "rejected": string}, "limits": string[], "decisionRules": [{"block": string (decision block id), "categories": string[], "minSeverity"?: "low"|"medium"|"high", "op": ">"|">="|"="|"<"|"<=", "value": number, "then": string, "else": string}], "accept": string (file types accepted), "sampleFiles": string[], "categories": string[], "columns": [{"key": string, "label": string, "align"?: "right", "format": "money"|"number"|"percent"|"text", "total": boolean}], "summary": string, "sampleFigures": {string: string}, "pages": [{"id": string (short slug), "name": string, "purpose": string (why this page exists, one sentence), "intro": string (one or two sentences shown to the end user), "fromBlocks": string[] (ids of UI blocks it fulfils), "sections": [Section]}], "items": [${ITEM_SHAPE}]}]}`
 }
 
 export const str = (v: unknown, d = '') => (typeof v === 'string' ? v : d)
@@ -182,9 +188,15 @@ export const strList = (v: unknown, max: number) => (Array.isArray(v) ? v.filter
 function cleanDesign(raw: Record<string, unknown> | undefined, w: SpecWorkflow): WorkflowDesign | undefined {
   if (!raw || !Array.isArray(raw.items) || !raw.items.length) return undefined
   const columns = (Array.isArray(raw.columns) ? raw.columns : [])
-    .filter((c): c is { key: string; label: string; align?: string } => !!c && typeof c.key === 'string' && typeof c.label === 'string')
+    .filter((c): c is { key: string; label: string; align?: string; format?: string; total?: unknown } => !!c && typeof c.key === 'string' && typeof c.label === 'string')
     .slice(0, 6)
-    .map((c) => ({ key: c.key, label: c.label, align: c.align === 'right' ? ('right' as const) : undefined }))
+    .map((c) => ({
+      key: c.key,
+      label: c.label,
+      align: c.align === 'right' ? ('right' as const) : undefined,
+      format: (['money', 'number', 'percent', 'text'] as const).find((f) => f === c.format),
+      total: typeof c.total === 'boolean' ? c.total : undefined,
+    }))
   const pages: PlannedPage[] = (Array.isArray(raw.pages) ? raw.pages : [])
     .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object' && !!str((p as { name?: unknown }).name))
     .slice(0, 8)
@@ -223,11 +235,28 @@ function cleanDesign(raw: Record<string, unknown> | undefined, w: SpecWorkflow):
     sampleFigures,
     summary: str(raw.summary) || undefined,
     itemNounPlural: str(raw.itemNounPlural) || undefined,
+    categoryTones: cleanTones(raw.categoryTones),
+    categoryVerdicts: cleanVerdicts(raw.categoryVerdicts),
     actionLabels: cleanLabels(raw.actionLabels),
     limits: strList(raw.limits, 8),
     decisionRules: cleanRules(raw.decisionRules, w),
     version: DESIGN_VERSION,
   }
+}
+
+export type CategoryTone = 'problem' | 'attention' | 'good' | 'neutral'
+const TONES: CategoryTone[] = ['problem', 'attention', 'good', 'neutral']
+
+function cleanTones(v: unknown): Record<string, CategoryTone> | undefined {
+  if (!v || typeof v !== 'object') return undefined
+  const out = Object.fromEntries(Object.entries(v as Record<string, unknown>).filter((e): e is [string, CategoryTone] => TONES.includes(e[1] as CategoryTone)))
+  return Object.keys(out).length ? out : undefined
+}
+
+function cleanVerdicts(v: unknown): Record<string, 'approve' | 'reject'> | undefined {
+  if (!v || typeof v !== 'object') return undefined
+  const out = Object.fromEntries(Object.entries(v as Record<string, unknown>).filter((e): e is [string, 'approve' | 'reject'] => e[1] === 'approve' || e[1] === 'reject'))
+  return Object.keys(out).length ? out : undefined
 }
 
 function cleanRules(v: unknown, w: SpecWorkflow): DecisionRule[] {
@@ -627,12 +656,21 @@ export async function generateOutputDoc(
   items: Item[],
   summary: string | undefined,
   skills: SkillVersion[] = [],
+  stepSkills: { block: string; skill: SkillVersion }[] = [],
 ): Promise<OutputDoc> {
   if (!ai.json) throw new Error('No AI connected')
+  const per = stepSkills.length ? Math.floor(20_000 / stepSkills.reduce((n, u) => n + 1 + u.skill.files.length, 0)) : 0
+  const earlier = stepSkills.length
+    ? `Skills the earlier steps followed. They are the user's own rulebooks: where they set targets, limits, terms or rules that bear on this document (for example a balance or quota the result should be checked against, or what each category means), use them.
+${stepSkills.map(({ block, skill }) => `=== Step "${block}" follows "${skill.title}" v${skill.version} ===\n${skill.instructions.slice(0, per)}${skill.files.map((f) => `\n--- Reference: ${f.name} ---\n${f.text.slice(0, per)}`).join('')}`).join('\n\n')}
+
+`
+    : ''
   const tname = (output.fields.template ?? '').trim().toLowerCase()
   const template = tname ? app.templates?.find((t) => t.name.toLowerCase() === tname) ?? app.templates?.find((t) => t.name.toLowerCase().includes(tname) || tname.includes(t.name.toLowerCase().replace(/\.[^.]+$/, ''))) : undefined
-  const words = wf.design?.actionLabels ?? { approved: 'Approved', rejected: 'Rejected' }
+  const words = wordsFor(wf)
   const decision = (i: Item) => (i.status === 'approved' ? words.approved : i.status === 'dismissed' ? words.rejected : 'Not yet decided')
+  const anyOverride = items.some((i) => overrideOf(wf, i))
   const counts = { approved: items.filter((i) => i.status === 'approved').length, rejected: items.filter((i) => i.status === 'dismissed').length, open: items.filter((i) => i.status === 'open').length }
   const prompt = `Write the output document "${output.name}" for this business application.
 
@@ -645,15 +683,15 @@ Output block to produce: "${output.name}" (format: ${output.fields.format || 'PD
 Its instructions: ${output.instructions || '(none)'}${output.considerations ? `\nConsiderations: ${output.considerations}` : ''}${output.fields.notes ? `\nNotes: ${output.fields.notes}` : ''}
 
 Every result of the run${summary ? ` (${summary})` : ''}, each with the reviewer's decision and comment (${counts.approved} ${words.approved.toLowerCase()}, ${counts.rejected} ${words.rejected.toLowerCase()}, ${counts.open} not yet decided):
-${JSON.stringify(items.map((i) => ({ title: i.title, detail: i.detail, category: i.category, severity: i.severity, location: i.location, decision: decision(i), comment: i.note || undefined, ...i.cols })), null, 1).slice(0, 60000)}
-
+${JSON.stringify(items.map((i) => ({ title: i.title, detail: i.detail, category: i.category, severity: i.severity, location: i.location, decision: decision(i), overrides: overrideOf(wf, i), comment: i.note || undefined, ...i.cols })), null, 1).slice(0, 60000)}
+${anyOverride ? `\nWhere a result has "overrides", the reviewer decided against the step's own verdict (its category). The decision is the outcome: list the result with the others that got that decision, and don't present the step's verdict or its reasons as the outcome. Say it was overridden, with the reviewer's comment.\n` : ''}
 Which results the document includes, and how it shows the decisions, is set by the output's instructions above: follow them exactly. Where they don't say, include every result with its decision and comment, and make the decisions clear.
 
 ${template ? `This output must reproduce the user's template "${template.name}" exactly. Its content:
 ${template.text.slice(0, 30000)}
 
 Reproduce its structure: ${/\.xls/i.test(template.name) ? 'one section per worksheet tab, in the same order, with "heading" set to the exact tab name; inside each, the same row labels and column headings (as a table), filled in with values from the results; keep its legends, procedure lists and sign-off lines.' : 'the same headings in the same order, the same tables with the same column headings, filled in from the results; keep its procedure lists and sign-off lines.'} Leave a cell blank rather than inventing data.
-` : ''}${skillsPrompt(skills, 30000)}Follow the output's instructions${skills.length ? ' and skills' : ''} for structure and content. For Excel or CSV formats, put the main content in tables (each section becomes a worksheet). Use only the data above.
+` : ''}${earlier}${skillsPrompt(skills, 30000)}Follow the output's instructions${skills.length ? ' and skills' : ''} for structure and content. For Excel or CSV formats, put the main content in tables (each section becomes a worksheet). Use only the data above.
 Reply with only one JSON object: {"title": string, "sections": [{"heading": string, "paragraphs": string[], "table"?: {"columns": string[], "rows": string[][]}}]}`
   const res = await ai.json<{ title?: unknown; sections?: unknown }>(prompt)
   const sections = (Array.isArray(res?.sections) ? res.sections : [])

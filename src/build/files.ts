@@ -91,11 +91,13 @@ export interface ReportInput {
   files: string[]
   items: Item[]
   columns: { key: string; label: string }[]
+  /** The decision as the reviewer's words put it (with any override); defaults to Approved / Rejected */
+  decision?: (it: Item) => string
 }
 
 /** Every result goes in the report with its decision: the reviewer's decisions are part of the record. */
 const included = (items: Item[]) => items
-const decisionOf = (it: Item) => (it.status === 'approved' ? 'Approved' : it.status === 'dismissed' ? 'Rejected' : 'Not yet decided')
+const defaultDecision = (it: Item) => (it.status === 'approved' ? 'Approved' : it.status === 'dismissed' ? 'Rejected' : 'Not yet decided')
 
 export function buildPdf(r: ReportInput): Blob {
   const items = included(r.items)
@@ -110,7 +112,7 @@ export function buildPdf(r: ReportInput): Blob {
   ]
   items.forEach((it, i) => {
     lines.push({ text: `${i + 1}. [${it.category}] ${it.title}`, size: 10.5, bold: true, gap: 6, color: it.severity === 'high' ? [0.7, 0.1, 0.1] : [0.1, 0.12, 0.16] })
-    lines.push({ text: `   ${it.location}  |  Decision: ${decisionOf(it)}`, size: 9, color: [0.4, 0.45, 0.52] })
+    lines.push({ text: `   ${it.location}  |  Decision: ${(r.decision ?? defaultDecision)(it)}`, size: 9, color: [0.4, 0.45, 0.52] })
     wrap(it.detail, 100).forEach((t) => lines.push({ text: `   ${t}`, size: 9.5 }))
     if (it.note) lines.push({ text: `   Reviewer note: ${it.note}`, size: 9.5, color: [0.2, 0.3, 0.6] })
   })
@@ -122,7 +124,7 @@ export function buildCsv(r: ReportInput): Blob {
   const cols = [...r.columns.map((c) => c.label), 'Decision', 'Detail', 'Reviewer note']
   const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
   const rows = items.map((it) =>
-    [...r.columns.map((c) => (it.cols && c.key in it.cols ? it.cols[c.key] : (it as unknown as Record<string, unknown>)[c.key])), decisionOf(it), it.detail, it.note ?? '']
+    [...r.columns.map((c) => (it.cols && c.key in it.cols ? it.cols[c.key] : (it as unknown as Record<string, unknown>)[c.key])), (r.decision ?? defaultDecision)(it), it.detail, it.note ?? '']
       .map(esc)
       .join(','),
   )
@@ -137,7 +139,7 @@ export function buildHtml(r: ReportInput, forWord = false): Blob {
 .meta{color:#6b7280;font-size:13px}table{border-collapse:collapse;width:100%;margin-top:16px;font-size:13px}th,td{border:1px solid #e5e7eb;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f3f4f6}</style></head>
 <body><h1>${e(r.outputName)}</h1><p class="meta">${e(r.appName)} · ${e(r.workflowName)} · Generated ${new Date().toLocaleString()}</p>
 <p>${e(r.description)}</p><table><tr><th>#</th><th>Item</th><th>Type</th><th>Location</th><th>Detail</th><th>Status</th></tr>
-${items.map((it, i) => `<tr><td>${i + 1}</td><td>${e(it.title)}</td><td>${e(it.category)}</td><td>${e(it.location)}</td><td>${e(it.detail)}${it.note ? `<br><i>Note: ${e(it.note)}</i>` : ''}</td><td>${decisionOf(it)}</td></tr>`).join('')}
+${items.map((it, i) => `<tr><td>${i + 1}</td><td>${e(it.title)}</td><td>${e(it.category)}</td><td>${e(it.location)}</td><td>${e(it.detail)}${it.note ? `<br><i>Note: ${e(it.note)}</i>` : ''}</td><td>${e((r.decision ?? defaultDecision)(it))}</td></tr>`).join('')}
 </table></body></html>`
   return new Blob([html], { type: forWord ? 'application/msword' : 'text/html' })
 }
@@ -147,7 +149,7 @@ export function buildOutput(format: string, r: ReportInput): { blob: Blob; ext: 
     case 'excel': {
       const items = included(r.items)
       const cols = [...r.columns.map((c) => c.label), 'Decision', 'Detail', 'Reviewer note']
-      const rows = items.map((it) => ({ cells: [...r.columns.map((c) => String((it.cols && c.key in it.cols ? it.cols[c.key] : (it as unknown as Record<string, unknown>)[c.key]) ?? '')), decisionOf(it), it.detail, it.note ?? ''] }))
+      const rows = items.map((it) => ({ cells: [...r.columns.map((c) => String((it.cols && c.key in it.cols ? it.cols[c.key] : (it as unknown as Record<string, unknown>)[c.key]) ?? '')), (r.decision ?? defaultDecision)(it), it.detail, it.note ?? ''] }))
       const bytes = writeXlsx([{ name: r.outputName, rows: [{ cells: [r.outputName], bold: true }, { cells: [`${r.appName} · ${r.workflowName}`] }, { cells: [] }, { cells: cols, bold: true }, ...rows] }])
       return { blob: new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), ext: 'xlsx' }
     }

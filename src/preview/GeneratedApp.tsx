@@ -28,7 +28,7 @@ import {
 import { describeChange, type AppSpec, type PageKind, type SpecBlock, type SpecChange, type SpecPage, type SpecWorkflow } from '../build/spec'
 import type { Item } from '../build/sampleData'
 import { readJSON, writeJSON } from '../state/projects'
-import { countOf, metaFor, generateItems, wordsFor } from '../build/sampleData'
+import { countOf, metaFor, generateItems, overrideOf, wordsFor } from '../build/sampleData'
 import { buildFromDoc, buildOutput, download, sampleFileName, sampleInputToFile } from '../build/files'
 import { gradeAgainstKey, runSteps, type StepTrace } from '../build/steps'
 import { StepList } from './StepList'
@@ -409,7 +409,16 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
           toast(err ? `${o.name} made from the results list (Claude couldn’t write it: ${err})` : doc ? `${o.name} written by Claude` : `${o.name} is ready`)
         }
         if (ai?.json && st.source === 'files') {
-          generateOutputDoc(ai, app ?? { appName: spec.name, appInstructions: '' }, wf, o, st.items, st.summary, app?.skillsFor?.(o.id) ?? [])
+          generateOutputDoc(
+            ai,
+            app ?? { appName: spec.name, appInstructions: '' },
+            wf,
+            o,
+            st.items,
+            st.summary,
+            app?.skillsFor?.(o.id) ?? [],
+            wf.steps.filter((b) => b.id !== o.id).flatMap((b) => (app?.skillsFor?.(b.id) ?? []).map((skill) => ({ block: b.name, skill }))),
+          )
             .then((doc) => done(doc))
             .catch((e: Error) => done(undefined, e.message))
         } else setTimeout(() => done(), 900)
@@ -427,6 +436,12 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
               files: s.files,
               items: s.items.filter((i) => i.category !== 'Within threshold'),
               columns: metaFor(wf).columns,
+              decision: (it) => {
+                const w = wordsFor(wf)
+                const d = it.status === 'approved' ? w.approved : it.status === 'dismissed' ? w.rejected : 'Not yet decided'
+                const o = overrideOf(wf, it)
+                return o ? `${d} (overrides ${o})` : d
+              },
             })
         download(blob, `${o.name.replace(/[^\w-]+/g, '_')}.${ext}`).then((r) => {
           if (r === 'unavailable') toast('Downloads aren’t available in this view')
@@ -490,7 +505,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
                     onClick={() => navigate({ kind: 'page', pageId: p.id })}
                     accent={spec.accent}
                     soft={spec.accentSoft}
-                    badge={p.kind !== 'upload' && state[w.id].status === 'done' ? state[w.id].items.filter((i) => i.status === 'open').length : undefined}
+                    badge={state[w.id].status === 'done' ? waitingOn(p, state[w.id].items) : undefined}
                     tag={changeMark.get(p.id)}
                   />
                 ))}
@@ -615,6 +630,22 @@ function ChangeTag({ label }: { label: 'New' | 'Updated' }) {
   return (
     <span className={`shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-bold uppercase tracking-wide ${label === 'New' ? 'bg-green-100 text-green-700' : 'bg-indigo-100 text-indigo-700'}`}>{label}</span>
   )
+}
+
+/**
+ * How many items still wait for a decision on this page. Only pages where people decide
+ * items get a count, and only for the categories the page shows.
+ */
+function waitingOn(p: SpecPage, items: Item[]): number | undefined {
+  let decides = p.kind === 'review' || p.kind === 'table'
+  let cats: string[] | null = null
+  if (p.kind === 'composed') {
+    const lists = (p.sections ?? []).filter((x) => x.type === 'findings' || x.type === 'table').map((x) => ('categories' in x ? x.categories : undefined))
+    decides = lists.length > 0
+    cats = lists.every((c) => c?.length) ? lists.flatMap((c) => c ?? []) : null
+  }
+  if (!decides) return undefined
+  return items.filter((i) => i.status === 'open' && (!cats || cats.includes(i.category))).length
 }
 
 function NavItem({ icon: Icon, label, active, onClick, accent, soft, badge, tag }: { icon: typeof Home; label: string; active: boolean; onClick: () => void; accent: string; soft: string; badge?: number; tag?: 'New' | 'Updated' }) {

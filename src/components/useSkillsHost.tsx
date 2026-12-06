@@ -38,6 +38,19 @@ interface Host {
   skillsFor: (blockId: string) => SkillVersion[]
 }
 
+/**
+ * The name a document's text is kept under as a skill reference file. Text files keep
+ * their name; a PDF, Word or Excel file becomes Markdown, since only its text is kept.
+ */
+export function referenceName(fileName: string): string {
+  return /\.(txt|md|csv|json)$/i.test(fileName) ? fileName : fileName.replace(/\.[^.]+$/, '') + '.md'
+}
+
+/** Points the instructions at the reference file's stored name when it differs from the upload's. */
+export function renameMentions(text: string, from: string, to: string): string {
+  return from === to ? text : text.split(from).join(to)
+}
+
 type EditorState = { skillId?: string; draft?: SkillDraft; tab: SkillTab; attachTo?: string; key: number }
 
 /** Everything the builder needs for skills: the library, the shared actions, and the dialogs. */
@@ -111,11 +124,11 @@ export function useSkillsHost({ project, projectId, update, provider, built, ski
           try {
             const { text } = await extractText(file)
             if (!text.trim()) throw new Error('no text could be read from it')
-            const ref = { name: file.name.replace(/\.[^.]+$/, '') + '.md', text }
+            const ref = { name: referenceName(file.name), text }
             if (canAI) {
               setBusy(`Claude is turning ${file.name} into a skill…`)
-              const d = await draftSkillFromDocument(provider, { name: file.name, text })
-              openDraft({ ...d, files: [ref], note: `Created from ${file.name}` })
+              const d = await draftSkillFromDocument(provider, { name: file.name, text }, undefined, ref.name)
+              openDraft({ ...d, instructions: renameMentions(d.instructions, file.name, ref.name), files: [ref], note: `Created from ${file.name}` })
             } else {
               const title = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ')
               openDraft({ title, description: `Follow the procedures in ${file.name}.`, instructions: `Follow the procedures, thresholds and terminology in the reference file “${ref.name}”.`, files: [ref], note: `Created from ${file.name}` })
@@ -202,9 +215,16 @@ export function useSkillsHost({ project, projectId, update, provider, built, ski
       return [...lib, saved]
     })
     if (!editor?.skillId) {
+      // A new skill is done: close the editor so the canvas is free to drag it onto a block.
       const attachTo = editor?.attachTo
-      setEditor((e) => (e ? { ...e, skillId: saved.id, draft: undefined, attachTo: undefined } : e))
+      const target = attachTo ? blockOf(attachTo) : undefined
+      setEditor(null)
       if (attachTo) update((p) => attachSkill(p, attachTo, latest(saved)))
+      say(
+        target && isBlock(target)
+          ? `Skill “${latest(saved).title}” created and added to “${target.data.name}”.`
+          : `Skill “${latest(saved).title}” created. Drag it from Skills onto a Process, Decision or Output block to use it.`,
+      )
     }
     return saved
   }

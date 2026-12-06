@@ -315,6 +315,7 @@ export async function runSteps(ai: AIProvider, app: { appName: string; appInstru
 export interface GradeResult {
   found: { title: string; found: boolean; evidence: string }[]
   score: number
+  /** Results that raise a problem the answer key doesn't list (possible false alarms). Results that just record an outcome for a sound record don't count. */
   extra: number
 }
 
@@ -329,7 +330,8 @@ ${expected.map((e, i) => `${i + 1}. ${e.title}: ${e.detail}`).join('\n')}
 Results the workflow produced:
 ${JSON.stringify(items.map((i) => ({ title: i.title, detail: i.detail, category: i.category, location: i.location, ...i.cols })), null, 1).slice(0, 40000)}
 
-For each answer-key entry, say whether the results found it (the same issue, even if worded differently; amounts must match). Also count results that match no answer-key entry ("extra").
+For each answer-key entry, say whether the results found it (the same issue, even if worded differently; amounts must match).
+Also count possible false alarms ("extra"): results that raise a problem, concern or exception that matches no answer-key entry. Some workflows give every record a result (a score, a band, a pass); a result that only records that a sound record passed, was accepted or needs nothing is not a false alarm, so don't count it.
 Reply with only one JSON object: {"found": [{"title": string (the answer-key title), "found": boolean, "evidence": string (the matching result's title, or why not)}], "extra": number}`
   const res = await ai.json<{ found?: unknown; extra?: unknown }>(prompt)
   const found = (Array.isArray(res?.found) ? res.found : [])

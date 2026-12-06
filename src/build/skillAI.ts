@@ -19,13 +19,13 @@ const SKILL_RULES = `A skill is reusable expertise for one kind of work (like a 
 - "instructions": the procedure as numbered steps, then "## Rules" (thresholds, judgement calls, what to escalate), then "## Output" (exactly what to report and in which terms). Concrete and testable; no filler. Refer to reference files by name where they matter.`
 
 /** Claude drafts a skill from a document (audit program, policy, procedure). */
-export async function draftSkillFromDocument(ai: AIProvider, doc: { name: string; text: string }, hint?: string): Promise<SkillDraftText> {
+export async function draftSkillFromDocument(ai: AIProvider, doc: { name: string; text: string }, hint?: string, refName = doc.name): Promise<SkillDraftText> {
   if (!ai.json) throw new Error('No AI connected')
   const prompt = `Turn this document into a reusable skill that a step in a business workflow can follow.
 
 ${SKILL_RULES}
 
-Keep the document's own procedures, thresholds and terminology; don't invent requirements it doesn't state. The document will be attached to the skill as a reference file, so summarise rather than copy long tables.
+Keep the document's own procedures, thresholds and terminology; don't invent requirements it doesn't state. The document will be attached to the skill as the reference file "${refName}", so summarise rather than copy long tables, and when the instructions point to it, use exactly that name.
 ${hint ? `\nThe user says: ${hint}\n` : ''}
 Document "${doc.name}":
 ${doc.text.slice(0, 60000)}
@@ -125,6 +125,6 @@ export async function testSkillVersions(
 /** A short text report of a test, for refining the skill with Claude. */
 export function testReport(r: SkillTestResult): string {
   return r.sides
-    .map((s) => `${s.label}: found ${s.grade.score} of ${r.expected.length}, ${s.grade.extra} extra result(s).\n${s.grade.found.map((f) => `- ${f.found ? 'FOUND' : 'MISSED'}: ${f.title} (${f.evidence})`).join('\n')}`)
+    .map((s) => `${s.label}: found ${s.grade.score} of ${r.expected.length}, ${s.grade.extra} possible false alarm(s) (problems raised that the answer key doesn't list).\n${s.grade.found.map((f) => `- ${f.found ? 'FOUND' : 'MISSED'}: ${f.title} (${f.evidence})`).join('\n')}`)
     .join('\n\n')
 }

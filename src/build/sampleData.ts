@@ -1,4 +1,5 @@
 import type { Domain, SpecWorkflow } from './spec'
+import type { CategoryTone } from './design'
 
 export type ItemStatus = 'open' | 'approved' | 'dismissed'
 
@@ -17,12 +18,21 @@ export interface Item {
   anchor?: string
 }
 
+/** A results-table column. format says how its values read; total says whether adding them up means anything. */
+export interface Column {
+  key: string
+  label: string
+  align?: 'right'
+  format?: 'money' | 'number' | 'percent' | 'text'
+  total?: boolean
+}
+
 export interface DomainMeta {
   fileNames: string[]
   accept: string
   itemNoun: string
   categories: string[]
-  columns: { key: string; label: string; align?: 'right' }[]
+  columns: Column[]
 }
 
 /** A workflow's result words: the noun in singular and plural, and the reviewer's two decisions. */
@@ -255,4 +265,40 @@ export function generateItems(wf: SpecWorkflow): Item[] {
       ]
     }
   }
+}
+
+/**
+ * What a result's category means for the reviewer. Uses the design's tones; for designs
+ * without them, reads the category name, then falls back to the result's severity.
+ */
+export function toneOf(wf: SpecWorkflow, it: Item): CategoryTone {
+  const t = wf.design?.categoryTones?.[it.category]
+  if (t) return t
+  const c = it.category.toLowerCase()
+  if (/\b(discuss|review|query|queries|check|borderline|maybe|hold|pending|clarif)/.test(c)) return 'attention'
+  if (/\b(accept|pass|ok|ready|within|clean|match|approved|confirm|informational)/.test(c)) return 'good'
+  return it.severity === 'high' ? 'problem' : it.severity === 'medium' ? 'attention' : 'neutral'
+}
+
+/**
+ * The decision a result's category already amounts to ("Decline" → rejected), from the
+ * design's categoryVerdicts, or, for designs without them, a category named after one of
+ * the reviewer's decision words.
+ */
+export function verdictOf(wf: SpecWorkflow, it: Item): Item['status'] | undefined {
+  const set = wf.design?.categoryVerdicts
+  if (set) return set[it.category] === 'approve' ? 'approved' : set[it.category] === 'reject' ? 'dismissed' : undefined
+  const w = wordsFor(wf)
+  const c = it.category.trim().toLowerCase()
+  const stem = (x: string) => x.toLowerCase().replace(/e?d$/, '').replace(/e$/, '')
+  const named = (x: string) => new RegExp(`^${stem(x).replace(/[^a-z]/g, '')}(e|ed)?\\b`).test(c)
+  if ([w.approve, w.approved].some(named)) return 'approved'
+  if ([w.reject, w.rejected].some(named)) return 'dismissed'
+  return undefined
+}
+
+/** The category a reviewer's decision overrides, when they decided against the step's own verdict. */
+export function overrideOf(wf: SpecWorkflow, it: Item): string | undefined {
+  const v = verdictOf(wf, it)
+  return v && it.status !== 'open' && it.status !== v ? it.category : undefined
 }
