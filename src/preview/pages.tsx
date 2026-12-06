@@ -22,6 +22,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
+import { TracedValue } from './EvidenceViewer'
 import { actionsFor, countOf, decisionLabel, decisionTally, decisionText, metaFor, overrideOf, routedTo, toneOf, wordsFor, type Item } from '../build/sampleData'
 import { sampleFileName } from '../build/files'
 import { firstResultPage, templateOf, uploadPage, useApp } from './state'
@@ -863,7 +864,9 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
 /* ----------------------------- table ----------------------------- */
 
 export function ItemsTable({ wf, page, items, compact, columnKeys, groupBy }: { wf: SpecWorkflow; page?: SpecPage; items: Item[]; compact?: boolean; columnKeys?: string[]; groupBy?: string }) {
-  const { editItem } = useApp()
+  const { editItem, evidence } = useApp()
+  /** With a source document open beside the table, rows drop their explanations to keep the figures in view */
+  const narrow = evidence?.wfId === wf.id
   const currency = wf.design?.currency
   const meta = metaFor(wf)
   const words = wordsFor(wf)
@@ -883,13 +886,13 @@ export function ItemsTable({ wf, page, items, compact, columnKeys, groupBy }: { 
   const row = (it: Item) => (
     <tr key={it.id} className={`border-t border-slate-100 align-top hover:bg-slate-50/60 ${it.status === 'dismissed' ? 'text-slate-400' : ''}`}>
       {cols.map((c) => (
-        <td key={c.key} className={`px-3.5 py-2.5 text-slate-700 ${c.align === 'right' ? 'text-right tabular-nums' : ''}`}>
+        <td key={c.key} className={`px-3.5 py-2.5 text-slate-700 ${c.align === 'right' ? 'text-right tabular-nums' : ''} ${c !== cols[0] ? 'whitespace-nowrap' : narrow ? 'min-w-[150px] max-w-[220px]' : 'min-w-[220px]'}`}>
           {c === cols[0] && <span className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ background: TONE[toneOf(wf, it)].color }} title={TONE[toneOf(wf, it)].label} />}
-          {formatValue(it.cols?.[c.key] ?? (it as unknown as Record<string, unknown>)[c.key] ?? '', c.format, currency)}
+          <TracedValue wf={wf} it={it} field={c.key}>{formatValue(it.cols?.[c.key] ?? (it as unknown as Record<string, unknown>)[c.key] ?? '', c.format, currency)}</TracedValue>
           {c === cols[0] && !compact && (
             <div className="mt-0.5 max-w-[46ch] text-[11.5px] leading-snug text-slate-500">
               <div className="font-medium text-slate-700">{[groupBy !== 'category' && it.category, c.key !== 'title' && it.title].filter(Boolean).join(' · ')}</div>
-              {it.detail && <div>{it.detail}</div>}
+              {it.detail && !narrow && <div>{it.detail}</div>}
             </div>
           )}
           {c === cols[0] && editing === it.id && (

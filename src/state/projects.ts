@@ -1,6 +1,7 @@
 import type { Project } from '../types'
 import { blankProject, sampleProject } from '../lib/sample'
 import { uid } from '../lib/id'
+import { EXAMPLES } from '../lib/examples'
 
 /**
  * Multi-project storage (browser localStorage).
@@ -79,6 +80,33 @@ function saveIndex(ix: Index) {
 
 /** Loads the project index, migrating the single-project storage of earlier versions. */
 export function loadIndex(): Index {
+  return addExamples(loadOrCreateIndex())
+}
+
+const EXAMPLES_KEY = 'flowbuild.examples.v1'
+
+/** Adds each example project once (a deleted example doesn't come back); the newest one opens. */
+function addExamples(ix: Index): Index {
+  const done = readJSON<string[]>(EXAMPLES_KEY) ?? []
+  const todo = EXAMPLES.filter((e) => !done.includes(e.key))
+  if (!todo.length) return ix
+  let next = ix
+  for (const e of todo) {
+    const project = structuredClone(e.project)
+    const id = uid('p')
+    saveProject(id, project)
+    if (e.build) writeJSON(buildKey(id), e.build)
+    if (e.knowledge) writeJSON(knowledgeKey(id), e.knowledge)
+    if (e.appState) writeJSON(appStateKey(id), e.appState)
+    const now = Date.now()
+    next = { activeId: id, list: [{ id, name: project.appName, createdAt: now, updatedAt: now }, ...next.list] }
+  }
+  saveIndex(next)
+  writeJSON(EXAMPLES_KEY, [...done, ...todo.map((e) => e.key)])
+  return next
+}
+
+function loadOrCreateIndex(): Index {
   const ix = readJSON<Index>(INDEX_KEY)
   if (ix && Array.isArray(ix.list) && ix.list.length) {
     if (!ix.list.some((m) => m.id === ix.activeId)) ix.activeId = ix.list[0].id

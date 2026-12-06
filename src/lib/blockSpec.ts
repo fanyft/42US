@@ -16,6 +16,8 @@ export interface ResultField {
   type: FieldType
   /** Adding it up across results means something (amounts, hours spent) */
   total?: boolean
+  /** Read from a document: the app shows where it was found (click the value to open the page, highlighted) */
+  traced?: boolean
 }
 
 /** problem: an error or breach · attention: needs a person to look · good: passed · info: for information */
@@ -159,7 +161,7 @@ export function cleanProduces(v: unknown): Produces | undefined {
       .slice(0, 12)
       .map((f) => {
         const type = fieldType(f.type)
-        return { key: s(f.key).replace(/[^\w]/g, ''), label: s(f.label), type, total: (type === 'money' || type === 'number') && f.total === true ? true : undefined }
+        return { key: s(f.key).replace(/[^\w]/g, ''), label: s(f.label), type, total: (type === 'money' || type === 'number') && f.total === true ? true : undefined, traced: f.traced === true ? true : undefined }
       }),
   )
   const seenCat = new Set<string>()
@@ -237,7 +239,7 @@ export function specText(type: BlockType, spec?: BlockSpec): string {
   const p = spec.produces
   if (type === 'process' && p) {
     parts.push(`Produces: one ${p.noun} per result${p.currency ? ` (money in ${p.currency})` : ''}.`)
-    if (p.fields.length) parts.push(`Fields: ${p.fields.map((f) => `${f.label} [key ${f.key}, ${typeWord[f.type]}${f.total ? ', adds up' : ''}]`).join('; ')}.`)
+    if (p.fields.length) parts.push(`Fields: ${p.fields.map((f) => `${f.label} [key ${f.key}, ${typeWord[f.type]}${f.total ? ', adds up' : ''}${f.traced ? ', found in a document: show where' : ''}]`).join('; ')}.`)
     if (p.categories.length)
       parts.push(`Categories: ${p.categories.map((c) => `${c.name} (${MEANINGS.find((m) => m.id === c.meaning)?.label.toLowerCase()}; ${c.decide ? 'a person decides' : 'for information, no decision'}${c.expect ? `; already means "${c.expect}"` : ''})`).join('; ')}.`)
     if (p.figures.length) parts.push(`Figures it reports for the whole run: ${p.figures.map((f) => `${f.label} [key ${f.key}, ${typeWord[f.type]}]`).join('; ')}.`)

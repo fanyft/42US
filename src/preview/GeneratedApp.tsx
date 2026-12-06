@@ -39,6 +39,7 @@ import type { AIProvider } from '../ai/types'
 import { AppContext, firstResultPage, outputsOnPage, uploadPage, useApp as useAppCtx, type AppCtx, type Route, type WfState } from './state'
 import { DashboardPage, GenericPage, OutputsPage, ReviewPage, TablePage, UploadPage } from './pages'
 import { ComposedPage } from './sections'
+import { EvidenceDock } from './EvidenceViewer'
 
 const kindIcon: Record<PageKind, typeof Home> = {
   upload: CloudUpload,
@@ -208,9 +209,11 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
   const [generating, setGenerating] = useState<Record<string, boolean>>({})
   const [navOpen, setNavOpen] = useState(false)
   const topNav = spec.theme?.nav === 'top'
+  const [evidence, setEvidence] = useState<AppCtx['evidence']>()
   const navigate = useCallback((r: Route) => {
     setRoute(r)
     setNavOpen(false)
+    setEvidence(undefined)
   }, [])
 
   const toast = useCallback((msg: string) => {
@@ -477,8 +480,20 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
       regenerateSamples: (wf) => void regenerateSamples(wf),
       regenerating,
       canGenerate: !!ai?.json,
+      evidence,
+      showSource: (wfId, itemId, field) => setEvidence(itemId && field ? { wfId, itemId, field } : undefined),
+      fileFor: (wfId, name) => {
+        const wf = spec.workflows.find((w) => w.id === wfId)
+        const st = stateRef.current[wfId]
+        if (!wf || !st) return undefined
+        const base = (x: string) => x.toLowerCase().replace(/^.*[\\/]/, '').trim()
+        const stem = (x: string) => base(x).replace(/\.[^.]+$/, '')
+        const names = [...new Set([...(st.processed ?? []), ...st.files])]
+        const hit = names.find((n) => base(n) === base(name)) ?? names.find((n) => stem(n) === stem(name))
+        return hit ? fileObjs.current.get(wfId)?.get(hit) ?? kitFile(wf, hit) : undefined
+      },
     }),
-    [spec, state, route, generating, toast, patch, withConnection, navigate, runWorkflow, finishRun, ai, app, regenerateSamples, regenerating],
+    [spec, state, route, generating, toast, patch, withConnection, navigate, runWorkflow, finishRun, ai, app, regenerateSamples, regenerating, evidence],
   )
 
   const currentWf =
@@ -590,7 +605,8 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
               })}
             </nav>
           )}
-          <main className="scroll-thin flex-1 overflow-y-auto px-4 py-5 md:px-8 md:py-7">
+          <div className="relative flex min-h-0 flex-1">
+          <main className="scroll-thin min-w-0 flex-1 overflow-y-auto px-4 py-5 md:px-8 md:py-7">
             {showChanges && (
               <div className="mb-5 flex animate-fade-in items-start gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3">
                 <Sparkles size={17} className="mt-0.5 shrink-0 text-indigo-600" />
@@ -618,6 +634,12 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
             {currentWf && currentPage?.kind === 'composed' && <ComposedPage key={currentPage.id} page={currentPage} wf={currentWf} />}
             {currentWf && route.kind === 'outputs' && <OutputsPage wf={currentWf} />}
           </main>
+          {currentWf && evidence?.wfId === currentWf.id && !currentPage?.sections?.some((x) => x.type === 'document') && (
+            <aside className="absolute inset-0 z-20 animate-fade-in border-l border-slate-200 bg-white shadow-pop md:static md:w-[44%] md:min-w-[380px] md:max-w-[720px] md:shadow-none">
+              <EvidenceDock wf={currentWf} />
+            </aside>
+          )}
+          </div>
         </div>
 
         {modal && <ModalView modal={modal} setModal={setModal} spec={spec} onConnected={(tool) => setConnected((c) => ({ ...c, [tool]: true }))} />}

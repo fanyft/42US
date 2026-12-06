@@ -32,3 +32,10 @@ body {
 .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
 .scroll-thin::-webkit-scrollbar-thumb { background: #d9dde5; border-radius: 8px; }
 .scroll-thin::-webkit-scrollbar-track { background: transparent; }
+
+/* A value highlighted in its source document pulses twice, then stays marked */
+@keyframes evidence-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+  50% { box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.35); }
+}
+.evidence-pulse { animation: evidence-pulse 0.9s ease-in-out 2; }

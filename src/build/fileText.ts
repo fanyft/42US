@@ -43,3 +43,59 @@ export async function extractText(file: File): Promise<{ text: string; note?: st
     return { text: '', note: `could not be read (${(e as Error).message})` }
   }
 }
+
+const pdfCache = new WeakMap<File, Promise<pdfjs.PDFDocumentProxy>>()
+
+/** Opens a PDF once per file, for showing its pages. */
+export function openPdf(file: File): Promise<pdfjs.PDFDocumentProxy> {
+  let p = pdfCache.get(file)
+  if (!p) {
+    p = file.arrayBuffer().then((b) => pdfjs.getDocument({ data: new Uint8Array(b) }).promise)
+    pdfCache.set(file, p)
+  }
+  return p
+}
+
+export type Grid = { name: string; rows: { n: number; cells: Record<string, string> }[] }
+
+/** A spreadsheet or CSV as grids of cells by reference ("C7"), for showing where a value was found. */
+export async function readGrid(file: File): Promise<Grid[]> {
+  const name = file.name.toLowerCase()
+  if (name.endsWith('.csv') || name.endsWith('.tsv')) {
+    const text = await file.text()
+    const sep = name.endsWith('.tsv') ? '\t' : ','
+    const rows: string[][] = []
+    let row: string[] = [], cur = '', q = false
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i]
+      if (q) {
+        if (ch === '"' && text[i + 1] === '"') { cur += '"'; i++ }
+        else if (ch === '"') q = false
+        else cur += ch
+      } else if (ch === '"') q = true
+      else if (ch === sep) { row.push(cur); cur = '' }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && text[i + 1] === '\n') i++
+        row.push(cur); rows.push(row); row = []; cur = ''
+      } else cur += ch
+    }
+    if (cur || row.length) { row.push(cur); rows.push(row) }
+    return [{ name: file.name, rows: rows.slice(0, 2000).map((r, i) => ({ n: i + 1, cells: Object.fromEntries(r.map((v, j) => [`${colName(j)}${i + 1}`, v])) })) }]
+  }
+  const text = readXlsx(new Uint8Array(await file.arrayBuffer()))
+  const grids: Grid[] = []
+  for (const line of text.split('\n')) {
+    const sh = line.match(/^=== Sheet: (.*) ===$/)
+    if (sh) { grids.push({ name: sh[1], rows: [] }); continue }
+    const r = line.match(/^Row (\d+): (.*)$/)
+    if (!r || !grids.length) continue
+    const cells: Record<string, string> = {}
+    for (const m of r[2].matchAll(/([A-Z]+\d+)=("(?:[^"\\]|\\.)*")/g)) {
+      try { cells[m[1]] = JSON.parse(m[2]) } catch { /* skip */ }
+    }
+    grids[grids.length - 1].rows.push({ n: Number(r[1]), cells })
+  }
+  return grids
+}
+
+export const colName = (i: number): string => (i < 26 ? String.fromCharCode(65 + i) : colName(Math.floor(i / 26) - 1) + String.fromCharCode(65 + (i % 26)))

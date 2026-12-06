@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Check, Plus, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, FileSearch, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import type { BlockNode, Project } from '../types'
 import { isBlock } from '../types'
 import { getWorkflows } from '../lib/graph'
@@ -181,9 +181,22 @@ function ProducesEditor({ value, actions, onChange }: { value: Produces; actions
                 <input type="checkbox" checked={!!f.total} onChange={(e) => setField(i, { total: e.target.checked || undefined })} /> Total
               </label>
             )}
+            <button
+              type="button"
+              onClick={() => setField(i, { traced: f.traced ? undefined : true })}
+              title={f.traced ? 'Read from a document: clicking the value shows the page with it highlighted. Click to turn off.' : 'Show where it was found: clicking the value opens the document with it highlighted'}
+              className={`flex shrink-0 items-center rounded-md p-1 ring-1 transition ${f.traced ? 'bg-emerald-50 text-emerald-700 ring-emerald-300' : 'text-slate-400 ring-slate-200 hover:text-slate-600'}`}
+            >
+              <FileSearch size={13} />
+            </button>
           </Row>
         ))}
         <AddButton onClick={() => onChange({ ...p, fields: [...p.fields, { key: keyFor(`field ${p.fields.length + 1}`, p.fields.map((f) => f.key)), label: '', type: 'text' }] })}>Add information</AddButton>
+        {p.fields.some((f) => f.traced) && (
+          <p className="text-[11px] leading-snug text-emerald-700">
+            <FileSearch size={11} className="mr-0.5 inline" /> {p.fields.filter((f) => f.traced).map((f) => f.label).join(', ')}: read from the documents. In the app, click the value to see the page it was found on, highlighted.
+          </p>
+        )}
       </Group>
 
       <Group title="Kinds of result" hint="What each means, and whether a person decides it or it’s only reported.">

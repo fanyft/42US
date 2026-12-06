@@ -1,5 +1,5 @@
 import type { Domain, SpecPage, SpecWorkflow } from './spec'
-import type { CategoryTone } from './design'
+import type { CategoryTone, ItemSource } from './design'
 import type { ActionTone, PageAction, ResultCategory } from '../lib/blockSpec'
 
 /** open: waits for a person · approved / dismissed: decided (positive or neutral / negative) · info: reported for information */
@@ -20,6 +20,8 @@ export interface Item {
   cols?: Record<string, string | number>
   /** for fs viewer highlights */
   anchor?: string
+  /** Where traced fields were found in the documents, by field key */
+  sources?: Record<string, ItemSource>
 }
 
 /** A results-table column. format says how its values read; total says whether adding them up means anything. */
@@ -29,6 +31,8 @@ export interface Column {
   align?: 'right'
   format?: 'money' | 'number' | 'percent' | 'text'
   total?: boolean
+  /** Read from a document: clicking the value shows where it was found */
+  traced?: boolean
 }
 
 export interface DomainMeta {

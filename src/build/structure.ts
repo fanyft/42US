@@ -29,7 +29,7 @@ const toneOfMeaning = (m: ResultCategory['meaning']): CategoryTone => (m === 'in
 
 export function fieldColumn(f: ResultField): Column {
   const numeric = f.type === 'money' || f.type === 'number' || f.type === 'percent'
-  return { key: f.key, label: f.label, align: numeric ? 'right' : undefined, format: f.type === 'date' ? 'text' : f.type, total: f.total === true }
+  return { key: f.key, label: f.label, align: numeric ? 'right' : undefined, format: f.type === 'date' ? 'text' : f.type, total: f.total === true, traced: f.traced === true || undefined }
 }
 
 /** Every Process block's results, merged (fields by key, categories by name). */

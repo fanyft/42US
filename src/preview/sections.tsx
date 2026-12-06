@@ -6,6 +6,7 @@ import type { Column, Item } from '../build/sampleData'
 import { decisionText, metaFor } from '../build/sampleData'
 import { useApp, type WfState } from './state'
 import { Btn, DocumentViewer, ItemActions, ItemsTable, OutputsPage, PageHeader, ReviewPage, SourceNote, StatusBadge, UploadPage } from './pages'
+import { EvidenceDock, TracedValue } from './EvidenceViewer'
 
 /* ------------------------------ values ------------------------------ */
 
@@ -299,13 +300,17 @@ function SectionView({ sec, wf, page, sectionKey }: { sec: Section; wf: SpecWork
                   <StatusBadge wf={wf} it={it} />
                 </div>
                 <div className="mt-2 grid gap-2 md:grid-cols-2">
-                  {[
-                    [sec.leftLabel, it.cols?.[sec.leftColumn]],
-                    [sec.rightLabel, it.cols?.[sec.rightColumn]],
-                  ].map(([label, v], j) => (
+                  {(
+                    [
+                      [sec.leftLabel, sec.leftColumn],
+                      [sec.rightLabel, sec.rightColumn],
+                    ] as const
+                  ).map(([label, key], j) => (
                     <div key={j} className={`rounded-lg p-2.5 text-[12.5px] ${j === 0 ? 'bg-slate-50' : 'bg-amber-50/60'}`}>
                       <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</div>
-                      <div className="mt-0.5 whitespace-pre-wrap text-slate-800">{v === undefined || v === '' ? '—' : String(v)}</div>
+                      <div className="mt-0.5 whitespace-pre-wrap text-slate-800">
+                        <TracedValue wf={wf} it={it} field={key}>{it.cols?.[key] === undefined || it.cols?.[key] === '' ? '—' : String(it.cols?.[key])}</TracedValue>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -319,6 +324,18 @@ function SectionView({ sec, wf, page, sectionKey }: { sec: Section; wf: SpecWork
       )
 
     case 'document':
+      if (metaFor(wf).columns.some((c) => c.traced) || s.items.some((i) => i.sources))
+        return (
+          <div className="md:sticky md:top-0">
+            {app.evidence?.wfId === wf.id ? (
+              <EvidenceDock wf={wf} inline />
+            ) : (
+              <Card title={sec.title ?? 'Source document'}>
+                <p className="rounded-xl bg-slate-50 px-4 py-8 text-center text-[12.5px] text-slate-500">Click a value marked with a tick to see the document it came from, with the value highlighted.</p>
+              </Card>
+            )}
+          </div>
+        )
       return (
         <Card title={sec.title ?? (s.docPreview?.name ?? 'Document')}>
           <div className="h-[460px] overflow-auto rounded-xl bg-slate-100 p-3">
@@ -470,7 +487,14 @@ function RecordsSection({ wf, page, title, fields }: { wf: SpecWorkflow; page: S
             <div className="mt-3 grid grid-cols-2 gap-2">
               {shown.map((c) => (
                 <label key={c.key} className="block">
-                  <span className="text-[11px] font-medium text-slate-500">{c.label}</span>
+                  <span className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                    {c.label}
+                    {it.sources?.[c.key] && (
+                      <span className="ml-auto text-[10.5px]">
+                        <TracedValue wf={wf} it={it} field={c.key}>source</TracedValue>
+                      </span>
+                    )}
+                  </span>
                   <input
                     defaultValue={String(it.cols?.[c.key] ?? '')}
                     onBlur={(e) => e.target.value !== String(it.cols?.[c.key] ?? '') && editItem(wf.id, it.id, { cols: { ...(it.cols ?? {}), [c.key]: e.target.value } })}

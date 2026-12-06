@@ -88,6 +88,12 @@ export interface AppCtx {
   /** Progress of Claude writing sample files, by workflow id (absent when idle) */
   regenerating: Record<string, string | undefined>
   canGenerate: boolean
+  /** The value whose source document is open (DataSnipper-style), if any */
+  evidence?: { wfId: string; itemId: string; field: string }
+  /** Opens the document a result's value was found in (itemId null closes it) */
+  showSource: (wfId: string, itemId: string | null, field?: string) => void
+  /** The uploaded or sample file with this name, while it's in memory */
+  fileFor: (wfId: string, name: string) => File | undefined
 }
 
 export const AppContext = createContext<AppCtx | null>(null)

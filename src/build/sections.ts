@@ -47,7 +47,7 @@ export const SECTION_CATALOG = `Section types (each item is a JSON object with "
 - {"type":"table","columns"?:string[] (column keys),"categories"?:string[],"groupBy"?:"category"|"severity"|"status"|<column key>} — results table; each row shows its category and why it was flagged under the first column, the two decision actions and a note (a note never decides). "groupBy" groups rows under headings with a count and subtotal (e.g. by rule).
 - {"type":"records","fields"?:string[] (column keys)} — one editable form per result (for extracted data the user corrects and approves).
 - {"type":"comparison","leftLabel":string,"rightLabel":string,"leftColumn":string,"rightColumn":string} — side-by-side view of two column values per result (e.g. contract A vs contract B clause, per bank vs per GL).
-- {"type":"document"} — text of the uploaded file next to the results.
+- {"type":"document"} — the source document beside the results: clicking a value read from a document (a field with "traced") shows the page it was found on with the value highlighted. Put it next to a table or records (e.g. table "twoThirds" + document "third"); without it, the document opens in a panel on the right when a value is clicked.
 - {"type":"chart","title":string,"groupBy":"category"|"severity"|"status","measure"?:{"column":string}} — horizontal bar chart of result counts (or the sum of a numeric column) per group.
 - {"type":"checklist","title":string,"entries":[{"label":string,"figure"?:string}]} — procedures/assertions; each entry's status comes from a figure Claude reports on each run ("pass", "fail", "n/a" or a short note).
 - {"type":"decision"} — the outcome of the workflow's Decision blocks and why.

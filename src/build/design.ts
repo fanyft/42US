@@ -105,6 +105,17 @@ export interface DesignItem {
   severity: 'high' | 'medium' | 'low'
   location: string
   cols?: Record<string, string>
+  /** Where traced fields were found in the documents, by field key */
+  sources?: Record<string, ItemSource>
+}
+
+/** Where a value was found: the file, the page or cell, and the value exactly as printed. */
+export interface ItemSource {
+  file: string
+  page?: number
+  cell?: string
+  text: string
+  near?: string
 }
 
 export interface DecisionResult {
@@ -123,11 +134,17 @@ export function resultShapeText(wf: SpecWorkflow, block?: SpecBlock): string {
     : d?.categories.join(', ') || '(choose sensible ones)'
   const cols = own?.fields.length ? own.fields.map((f) => `${f.key} = ${f.label} (${f.type})`) : (d?.columns ?? []).map((c) => `${c.key} = ${c.label}${c.format ? ` (${c.format})` : ''}`)
   const cur = own?.currency ?? d?.currency
+  const traced = own?.fields.filter((f) => f.traced) ?? (d?.columns ?? []).filter((c) => c.traced)
   return `Report results using exactly these categories: ${catText}.
-Fields (keys for "cols"): ${cols.join(', ') || '(none)'}${cur ? `. Money is in ${cur}; give amounts as plain numbers like "1234.50"` : ''}.`
+Fields (keys for "cols"): ${cols.join(', ') || '(none)'}${cur ? `. Money is in ${cur}; give amounts as plain numbers like "1234.50"` : ''}.${
+    traced.length
+      ? `
+Show where you found ${traced.map((f) => `"${f.key}"`).join(', ')}: for each, add to the result's "sources" {"<field key>": {"file": the file name exactly as given, "page": the page number (PDFs, from the "--- page N ---" markers), "cell"?: the cell reference such as "C7" (spreadsheets), "text": the value exactly as printed in the document, character for character (e.g. "$4,250.00" or "12/03/2026"), "near": the words printed right next to it (e.g. "Total due")}. Leave a field out of "sources" when you didn't find it in any document.`
+      : ''
+  }`
 }
 
-export const ITEM_SHAPE = `{"title": string, "detail": string (1-2 sentences, specific amounts/dates/references), "category": one of the categories, "severity": "high"|"medium"|"low", "location": string (file and page/row/section), "cols": {<column key>: string value, ...}}`
+export const ITEM_SHAPE = `{"title": string, "detail": string (1-2 sentences, specific amounts/dates/references), "category": one of the categories, "severity": "high"|"medium"|"low", "location": string (file and page/row/section), "cols": {<column key>: string value, ...}, "sources"?: {<field key>: {"file": string, "page"?: number, "cell"?: string, "text": string, "near"?: string}}}`
 
 function fieldsText(s: SpecBlock) {
   return Object.entries(s.fields)
@@ -228,7 +245,7 @@ How to write each detail:
 
 Process "produces" (what one run of the step gives the app):
 - "noun" and "nounPlural": what one result is called, in the user's words ("breach"/"breaches", "ticket"/"tickets").
-- "fields": 2 to 7 pieces of information each result carries in a table or form, beyond its title, explanation, category and source, which every result already has. Each: "key" (short camelCase), "label", "type" ("text" | "number" | "money" | "percent" | "date"), and "total": true only for money or number fields where adding them up across results means something (amounts, hours); never for scores, ratings, ranks, ages, years or ids.
+- "fields": 2 to 7 pieces of information each result carries in a table or form, beyond its title, explanation, category and source, which every result already has. Each: "key" (short camelCase), "label", "type" ("text" | "number" | "money" | "percent" | "date"), and "total": true only for money or number fields where adding them up across results means something (amounts, hours); never for scores, ratings, ranks, ages, years or ids. Add "traced": true to a field whose value is read from a document (an invoice amount, a date on a contract, a balance on a statement), so the app can show the page with the value highlighted when it's clicked; not for values the step calculates or that come from the list being checked.
 - "categories": every kind of result the step can report, in the user's terms, covering every rule and exception in its skill. Each: "name"; "meaning" ("problem": an error, breach or rejection; "attention": needs a person to look, but isn't wrong; "good": passed or ready; "info": reported for information); "decide": true when a person decides each result in this category on a page, false when it is only reported (things that checked out, notes); and "expect": when the category already amounts to one of the page's actions (for example the category "Decline" and the action "Reject"), that action's label exactly; leave it out otherwise.
 - "figures": single values the step reports for the whole run that a page, decision or output uses (a balance, a total from a document, a test outcome). Each: "key" (camelCase), "label", "type". Empty when there are none.
 - "currency": the currency symbol when there are money fields or figures ("$" when the documents don't say).
@@ -249,7 +266,7 @@ Document / connector "arrives": "once" (a one-off set of documents) or "regularl
 ${SPEC_RULE.replace(' AND list it in "limits": what the block asked for, and what the app does instead', '')}
 
 Reply with only one JSON object:
-{"blocks": [{"id": string (block id), "produces"?: {"noun": string, "nounPlural": string, "currency"?: string, "fields": [{"key": string, "label": string, "type": string, "total"?: boolean}], "categories": [{"name": string, "meaning": string, "decide": boolean, "expect"?: string}], "figures": [{"key": string, "label": string, "type": string}]}, "rule"?: {"mode": "count"|"judge", "categories": string[], "op": string, "value": number, "then": string, "else": string}, "page"?: {"intro": string, "actions": [{"label": string, "done": string, "tone": string}], "layout": [Section]}, "arrives"?: "once"|"regularly"}], "newPages": [{"ref": string (e.g. "page1"), "workflow": string (workflow id), "name": string, "instructions": string (one sentence in the user's voice), "after": string (id of the block it follows), "page": {"intro": string, "actions": [...], "layout": [Section]}}]}`
+{"blocks": [{"id": string (block id), "produces"?: {"noun": string, "nounPlural": string, "currency"?: string, "fields": [{"key": string, "label": string, "type": string, "total"?: boolean, "traced"?: boolean}], "categories": [{"name": string, "meaning": string, "decide": boolean, "expect"?: string}], "figures": [{"key": string, "label": string, "type": string}]}, "rule"?: {"mode": "count"|"judge", "categories": string[], "op": string, "value": number, "then": string, "else": string}, "page"?: {"intro": string, "actions": [{"label": string, "done": string, "tone": string}], "layout": [Section]}, "arrives"?: "once"|"regularly"}], "newPages": [{"ref": string (e.g. "page1"), "workflow": string (workflow id), "name": string, "instructions": string (one sentence in the user's voice), "after": string (id of the block it follows), "page": {"intro": string, "actions": [...], "layout": [Section]}}]}`
   const res = await ai.json<{ blocks?: unknown; newPages?: unknown }>(prompt, { depth: 'deep' })
   const actions: AIAction[] = []
   const proposed: SpecDraft['proposed'] = []
@@ -412,7 +429,18 @@ export function cleanItems(raw: unknown, colKeys: string[]): DesignItem[] {
       const rc = (i.cols && typeof i.cols === 'object' ? i.cols : {}) as Record<string, unknown>
       for (const k of colKeys) if (rc[k] !== undefined && rc[k] !== null) cols[k] = String(rc[k])
       const sev = String(i.severity)
+      const sources: Record<string, ItemSource> = {}
+      const rs = (i.sources && typeof i.sources === 'object' ? i.sources : {}) as Record<string, unknown>
+      for (const [k, v] of Object.entries(rs)) {
+        if (!v || typeof v !== 'object') continue
+        const o = v as Record<string, unknown>
+        const text = str(o.text).trim() || (typeof o.text === 'number' ? String(o.text) : '')
+        if (!text || !str(o.file)) continue
+        const page = Number(o.page)
+        sources[k] = { file: str(o.file), text, page: Number.isFinite(page) && page > 0 ? Math.round(page) : undefined, cell: str(o.cell) || undefined, near: str(o.near) || undefined }
+      }
       return {
+        ...(Object.keys(sources).length ? { sources } : {}),
         title: String(i.title),
         detail: str(i.detail),
         category: str(i.category) || 'Result',
@@ -740,7 +768,7 @@ Its instructions: ${output.instructions || '(none)'}${output.considerations ? `\
 
 ${routed.via ? `This output receives only the ${words.many} a reviewer marked ${routed.via.map((v) => `"${v}"`).join(' or ')} (the connection into it is labelled that way): ${items.length} of them.\n` : ''}${figs.length ? `Figures the run reported (use them where the output needs them):\n${figs.map(([k, v]) => `- ${figureLabels.get(k) ?? k}: ${v}`).join('\n')}\n` : ''}
 ${routed.via ? 'The results it receives' : 'Every result of the run'}${summary ? ` (${summary})` : ''}, each with the reviewer's decision and comment (${counts || 'none'}):
-${JSON.stringify(items.map((i) => ({ title: i.title, detail: i.detail, category: i.category, severity: i.severity, location: i.location, decision: decisionText(wf, i), overrides: overrideOf(wf, i), comment: i.note || undefined, ...i.cols })), null, 1).slice(0, 60000)}
+${JSON.stringify(items.map((i) => ({ title: i.title, detail: i.detail, category: i.category, severity: i.severity, location: i.location, decision: decisionText(wf, i), overrides: overrideOf(wf, i), comment: i.note || undefined, ...i.cols, foundIn: i.sources ? Object.fromEntries(Object.entries(i.sources).map(([k, v]) => [k, `${v.file}${v.page ? `, page ${v.page}` : ''}${v.cell ? `, cell ${v.cell}` : ''}: "${v.text}"`])) : undefined })), null, 1).slice(0, 60000)}
 ${anyOverride ? `\nWhere a result has "overrides", the reviewer decided against the step's own verdict (its category). The decision is the outcome: list the result with the others that got that decision, and don't present the step's verdict or its reasons as the outcome. Say it was overridden, with the reviewer's comment.\n` : ''}
 Which results the document includes, and how it shows the decisions, is set by the output's instructions above: follow them exactly. Where they don't say, include every result with its decision and comment, and make the decisions clear.
 
