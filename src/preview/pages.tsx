@@ -22,11 +22,11 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
-import { countOf, metaFor, overrideOf, toneOf, wordsFor, type Item, type Words } from '../build/sampleData'
+import { actionsFor, countOf, decisionLabel, decisionTally, decisionText, metaFor, overrideOf, routedTo, toneOf, wordsFor, type Item } from '../build/sampleData'
 import { sampleFileName } from '../build/files'
 import { firstResultPage, templateOf, uploadPage, useApp } from './state'
 import { StepList } from './StepList'
-import { groupTotal } from './sections'
+import { formatValue, groupTotal } from './sections'
 
 /* ---------------------------- shared ---------------------------- */
 
@@ -63,36 +63,84 @@ const TONE = {
   neutral: { color: '#64748b', label: 'For information' },
 }
 
-/** A result's decision. overrides names the step's own verdict when the reviewer decided against it. */
-export function StatusBadge({ status, words, overrides }: { status: Item['status']; words?: Pick<Words, 'approved' | 'rejected'>; overrides?: string }) {
-  const badge = <DecisionBadge status={status} words={words} />
+/** A result's decision, as the page's action calls it; and the category it overrides, when the reviewer decided against it. */
+export function StatusBadge({ wf, it }: { wf: SpecWorkflow; it: Item }) {
+  const badge = <DecisionBadge wf={wf} it={it} />
+  const overrides = overrideOf(wf, it)
   if (!overrides) return badge
   return (
     <span className="inline-flex shrink-0 flex-col items-end gap-0.5">
       {badge}
-      <span className="whitespace-nowrap text-[10.5px] font-medium text-violet-700" title={`The reviewer decided against the step’s “${overrides}”`}>
+      <span className="whitespace-nowrap text-[10.5px] font-medium text-violet-700" title={`The reviewer decided against “${overrides}”`}>
         Overrides “{overrides}”
       </span>
     </span>
   )
 }
 
-function DecisionBadge({ status, words }: { status: Item['status']; words?: Pick<Words, 'approved' | 'rejected'> }) {
-  if (status === 'approved')
+function DecisionBadge({ wf, it }: { wf: SpecWorkflow; it: Item }) {
+  const text = decisionText(wf, it)
+  const tone = it.decision?.tone ?? (it.status === 'approved' ? 'positive' : it.status === 'dismissed' ? 'negative' : undefined)
+  if (it.status === 'info')
+    return <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">For information</span>
+  if (tone === 'positive')
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-semibold text-green-700">
-        <CheckCircle2 size={11} /> {words?.approved ?? 'Approved'}
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-semibold text-green-700">
+        <CheckCircle2 size={11} /> {text}
       </span>
     )
-  if (status === 'dismissed')
+  if (tone === 'negative')
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
-        <XCircle size={11} /> {words?.rejected ?? 'Rejected'}
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+        <XCircle size={11} /> {text}
+      </span>
+    )
+  if (tone === 'neutral')
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+        <Check size={11} /> {text}
       </span>
     )
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">
       <CircleAlert size={11} /> Open
+    </span>
+  )
+}
+
+/**
+ * What a person can do to a result on this page: the page's own actions (as its UI block
+ * defines them), or Undo once decided. Results reported for information, and pages without
+ * actions, show none.
+ */
+export function ItemActions({ wf, it, page, compact }: { wf: SpecWorkflow; it: Item; page?: SpecPage; compact?: boolean }) {
+  const { decideItem } = useApp()
+  const actions = actionsFor(wf, page)
+  if (it.status === 'info' || !actions.length) return null
+  if (it.status !== 'open')
+    return compact ? (
+      <button title="Undo the decision" onClick={() => decideItem(wf.id, it.id, null)} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-slate-500 hover:bg-slate-100">
+        <Undo2 size={13} /> Undo
+      </button>
+    ) : (
+      <Btn small onClick={() => decideItem(wf.id, it.id, null)}>
+        <Undo2 size={13} /> Undo
+      </Btn>
+    )
+  const hover = { positive: 'hover:bg-green-50 hover:text-green-700', negative: 'hover:bg-red-50 hover:text-red-700', neutral: 'hover:bg-indigo-50 hover:text-indigo-700' }
+  return (
+    <span className="inline-flex flex-wrap gap-1">
+      {actions.map((a, i) =>
+        compact ? (
+          <button key={a.label} title={a.label} onClick={() => decideItem(wf.id, it.id, a)} className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium text-slate-600 ${hover[a.tone]}`}>
+            {a.tone === 'positive' ? <Check size={14} /> : a.tone === 'negative' ? <X size={14} /> : null} {a.label}
+          </button>
+        ) : (
+          <Btn key={a.label} small primary={i === 0 && a.tone !== 'negative'} onClick={() => decideItem(wf.id, it.id, a)}>
+            {a.tone === 'positive' ? <Check size={13} /> : a.tone === 'negative' ? <X size={13} /> : null} {a.label}
+          </Btn>
+        ),
+      )}
     </span>
   )
 }
@@ -146,14 +194,15 @@ export function SourceNote({ wf }: { wf: SpecWorkflow }) {
   const kit = kitFor(wf)
   if (s.status !== 'done') return null
   const up = uploadPage(wf)
+  const ran = s.processed ?? s.files
   if (s.source === 'files')
     return (
       <div className="mb-4 flex items-start gap-2 rounded-xl border border-green-200 bg-green-50 px-3.5 py-2.5 text-[12.5px] text-green-900">
         <FileText size={15} className="mt-px shrink-0" />
         <span>
-          <b className="font-semibold">{kit && s.files.length > 0 && s.files.every((f) => kit.files.some((k) => sampleFileName(k) === f)) ? 'Results from Claude’s sample files' : 'Results from your files'}</b> ({s.files.join(', ')}). {s.summary}{s.missing?.length ? ` Not provided: ${s.missing.join(', ')}.` : ''}
+          <b className="font-semibold">{kit && ran.length > 0 && ran.every((f) => kit.files.some((k) => sampleFileName(k) === f)) ? 'Results from Claude’s sample files' : 'Results from your files'}</b> ({ran.join(', ')}). {s.summary}{s.missing?.length ? ` Not provided: ${s.missing.join(', ')}.` : ''}
           {s.runNote && <b className="mt-1 block font-semibold text-amber-800">{s.runNote}</b>}
-          {kit && kit.expected.length > 0 && s.files.some((f) => kit.files.some((k) => sampleFileName(k) === f)) && (
+          {kit && kit.expected.length > 0 && ran.some((f) => kit.files.some((k) => sampleFileName(k) === f)) && (
             <details className="mt-1.5">
               <summary className="cursor-pointer font-semibold">Answer key: what a correct run should find ({kit.expected.length})</summary>
               <ul className="mt-1 space-y-0.5">
@@ -220,7 +269,8 @@ export function SourceNote({ wf }: { wf: SpecWorkflow }) {
 /* ---------------------------- upload ---------------------------- */
 
 export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkflow; bare?: boolean }) {
-  const { state, addFiles, removeFile, run, browse, spec, kitFor, addKitFiles, downloadSample, regenerateSamples, regenerating, canGenerate, setUi } = useApp()
+  const { state, addFiles, removeFile, newRun, run, browse, spec, kitFor, addKitFiles, downloadSample, regenerateSamples, regenerating, canGenerate, setUi } = useApp()
+  const regular = [...wf.inputs, ...wf.pullConnectors].some((b) => b.spec?.arrives === 'regularly')
   const s = state[wf.id]
   const meta = metaFor(wf)
   const kit = kitFor(wf)
@@ -333,23 +383,28 @@ export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkfl
 
       {s.files.length > 0 && (
         <div className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white">
-          {s.files.map((f) => (
-            <div key={f} className="flex items-center gap-3 border-b border-slate-100 px-4 py-3 last:border-0">
-              <FileIcon name={f} />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[13px] font-medium text-slate-800">{f}</div>
-                <div className="text-[11.5px] text-slate-400">
-                  {kitFiles.some((k) => k.name === f) ? 'Sample from Claude · ' : ''}
-                  {s.status === 'done' ? 'Processed' : 'Ready to process'}
+          {s.files.map((f) => {
+            const done = s.status === 'done' && (s.processed ?? s.files).includes(f)
+            return (
+              <div key={f} className="flex items-center gap-3 border-b border-slate-100 px-4 py-3 last:border-0">
+                <FileIcon name={f} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] font-medium text-slate-800">{f}</div>
+                  <div className="text-[11.5px] text-slate-400">
+                    {kitFiles.some((k) => k.name === f) ? 'Sample from Claude · ' : ''}
+                    {done ? 'Processed' : s.status === 'done' ? 'New: not in these results yet' : 'Ready to process'}
+                  </div>
                 </div>
+                {done ? (
+                  <Check size={16} className="text-green-600" />
+                ) : (
+                  <button onClick={() => removeFile(wf.id, f)} title="Remove" className="rounded-md p-1 text-slate-400 hover:bg-slate-100">
+                    <X size={14} />
+                  </button>
+                )}
               </div>
-              {s.status === 'done' ? <Check size={16} className="text-green-600" /> : (
-                <button onClick={() => removeFile(wf.id, f)} className="rounded-md p-1 text-slate-400 hover:bg-slate-100">
-                  <X size={14} />
-                </button>
-              )}
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -382,14 +437,63 @@ export function UploadPage({ page, wf, bare }: { page?: SpecPage; wf: SpecWorkfl
           )}
         </div>
         {s.status === 'done' && next ? (
-          <Btn primary onClick={() => run(wf.id)}>
-            <Play size={14} /> Run again
-          </Btn>
+          <span className="flex flex-wrap gap-2">
+            <Btn onClick={() => newRun(wf.id)}>
+              <RefreshCw size={14} /> {regular ? 'Start the next run' : 'Start a new run'}
+            </Btn>
+            <Btn primary onClick={() => run(wf.id)}>
+              <Play size={14} /> {s.files.some((f) => !(s.processed ?? []).includes(f)) ? 'Run with the new files' : 'Run again'}
+            </Btn>
+          </span>
         ) : (
           <Btn primary disabled={!s.files.length || s.status === 'running'} onClick={() => run(wf.id)}>
             {s.status === 'running' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />} {wf.processes[0]?.name ? `Run ${wf.processes[0].name.toLowerCase().startsWith('review') ? 'review' : 'analysis'}` : 'Continue'}
           </Btn>
         )}
+      </div>
+      {!!s.history?.length && <EarlierRuns wf={wf} />}
+    </div>
+  )
+}
+
+/** Runs kept when a new one started: what came in, what was found and decided. */
+function EarlierRuns({ wf }: { wf: SpecWorkflow }) {
+  const { state } = useApp()
+  const runs = state[wf.id].history ?? []
+  const w = wordsFor(wf)
+  return (
+    <div className="mt-6">
+      <h2 className="mb-2 text-[13px] font-semibold uppercase tracking-[.08em] text-slate-400">Earlier runs</h2>
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+        {runs.map((r) => {
+          const tally = decisionTally(wf, r.items)
+          return (
+            <details key={r.runAt} className="border-b border-slate-100 last:border-0">
+              <summary className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-3 text-[13px] hover:bg-slate-50">
+                <span className="font-medium text-slate-800">{new Date(r.runAt).toLocaleString()}</span>
+                <span className="text-slate-500">{countOf(r.items.length, w.one, w.many)}{tally ? ` · ${tally}` : ''}</span>
+                {r.source === 'sample' && <span className="rounded bg-amber-100 px-1.5 text-[10.5px] font-semibold text-amber-800">sample</span>}
+              </summary>
+              <div className="space-y-1.5 px-4 pb-3 text-[12.5px] text-slate-600">
+                <div className="text-slate-500">Files: {r.files.join(', ') || '—'}</div>
+                {r.summary && <div>{r.summary}</div>}
+                {r.decisionPath && <div className="text-cyan-800">{r.decisionPath}</div>}
+                <ul className="divide-y divide-slate-100 rounded-lg border border-slate-100">
+                  {r.items.map((i) => (
+                    <li key={i.id} className="flex items-start gap-2 px-2.5 py-1.5">
+                      <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ background: TONE[toneOf(wf, i)].color }} />
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium text-slate-800">{i.title}</span> <span className="text-slate-400">· {i.category}</span>
+                        {i.note && <span className="block italic text-slate-500">Note: {i.note}</span>}
+                      </span>
+                      <StatusBadge wf={wf} it={i} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </details>
+          )
+        })}
       </div>
     </div>
   )
@@ -409,22 +513,26 @@ function FileIcon({ name }: { name: string }) {
 /* ---------------------------- review ---------------------------- */
 
 export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf: SpecWorkflow; bare?: boolean; categories?: string[] }) {
-  const { state, setItemStatus, editItem, spec } = useApp()
+  const { state, editItem, spec } = useApp()
   const s = state[wf.id]
   const meta = metaFor(wf)
   const words = wordsFor(wf)
+  const actions = actionsFor(wf, page)
   const [filter, setFilter] = useState<string>('All')
   const [active, setActive] = useState<string | undefined>()
   const [editing, setEditing] = useState<string | undefined>()
   const [draft, setDraft] = useState('')
   const dom = templateOf(wf, s)
-  const reviewable = s.items.filter((i) => (dom !== 'tb' || i.category !== 'Within threshold') && (!categories?.length || categories.includes(i.category)))
+  const reviewable = s.items.filter((i) => !categories?.length || categories.includes(i.category))
   const shown = reviewable.filter((i) => filter === 'All' || i.category === filter || (filter === 'Open' && i.status === 'open'))
-  const counts = {
-    open: reviewable.filter((i) => i.status === 'open').length,
-    approved: reviewable.filter((i) => i.status === 'approved').length,
-    dismissed: reviewable.filter((i) => i.status === 'dismissed').length,
-  }
+  const tiles: [string, number, string][] = actions.length
+    ? [
+        ['Open', reviewable.filter((i) => i.status === 'open').length, '#b45309'],
+        ...actions.slice(0, 3).map((a) => [a.done, reviewable.filter((i) => (decisionLabel(wf, i) ?? '').toLowerCase() === a.label.toLowerCase()).length, a.tone === 'positive' ? '#15803d' : a.tone === 'negative' ? '#b91c1c' : '#4338ca'] as [string, number, string]),
+      ]
+    : [[`${words.many[0].toUpperCase()}${words.many.slice(1)}`, reviewable.length, '#334155']]
+  const info = reviewable.filter((i) => i.status === 'info').length
+  if (info) tiles.push(['For information', info, '#64748b'])
   const split = dom !== 'tb' && !bare
 
   return (
@@ -452,12 +560,8 @@ export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf
             </div>
           )}
           <div className="min-w-0">
-            <div className="mb-3 grid grid-cols-3 gap-2">
-              {[
-                ['Open', counts.open, '#b45309'],
-                [words.approved, counts.approved, '#15803d'],
-                [words.rejected, counts.dismissed, '#b91c1c'],
-              ].map(([k, v, c]) => (
+            <div className="mb-3 grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.min(tiles.length, 4)}, minmax(0, 1fr))` }}>
+              {tiles.map(([k, v, c]) => (
                 <div key={k as string} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5">
                   <div className="text-[20px] font-semibold" style={{ color: c as string }}>
                     {v}
@@ -526,24 +630,11 @@ export function ReviewPage({ page, wf, bare, categories }: { page?: SpecPage; wf
                         </>
                       )}
                     </div>
-                    <StatusBadge status={it.status} words={words} overrides={overrideOf(wf, it)} />
+                    <StatusBadge wf={wf} it={it} />
                   </div>
                   {editing !== it.id && (
-                    <div className="mt-2.5 flex gap-1.5 pl-[18px]">
-                      {it.status === 'open' ? (
-                        <>
-                          <Btn small primary onClick={() => setItemStatus(wf.id, it.id, 'approved')}>
-                            <Check size={13} /> {words.approve}
-                          </Btn>
-                          <Btn small onClick={() => setItemStatus(wf.id, it.id, 'dismissed')}>
-                            <X size={13} /> {words.reject}
-                          </Btn>
-                        </>
-                      ) : (
-                        <Btn small onClick={() => setItemStatus(wf.id, it.id, 'open')}>
-                          <Undo2 size={13} /> Undo
-                        </Btn>
-                      )}
+                    <div className="mt-2.5 flex flex-wrap gap-1.5 pl-[18px]">
+                      <ItemActions wf={wf} it={it} page={page} />
                       <Btn
                         small
                         onClick={() => {
@@ -711,7 +802,7 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
   const { state, spec } = useApp()
   const s = state[wf.id]
   const dom = templateOf(wf, s)
-  const flagged = dom === 'generic' ? s.items.filter((i) => i.severity !== 'low') : s.items.filter((i) => i.category !== 'Within threshold' && i.category !== 'Ready' && i.category !== 'Informational')
+  const flagged = s.items.filter((i) => i.status !== 'info' && (toneOf(wf, i) === 'problem' || toneOf(wf, i) === 'attention'))
   const bars = useMemo(() => {
     if (dom === 'tb')
       return s.items
@@ -771,17 +862,17 @@ export function DashboardPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }
 
 /* ----------------------------- table ----------------------------- */
 
-export function ItemsTable({ wf, items, compact, columnKeys, groupBy }: { wf: SpecWorkflow; items: Item[]; compact?: boolean; columnKeys?: string[]; groupBy?: string }) {
-  const { setItemStatus, editItem } = useApp()
+export function ItemsTable({ wf, page, items, compact, columnKeys, groupBy }: { wf: SpecWorkflow; page?: SpecPage; items: Item[]; compact?: boolean; columnKeys?: string[]; groupBy?: string }) {
+  const { editItem } = useApp()
+  const currency = wf.design?.currency
   const meta = metaFor(wf)
   const words = wordsFor(wf)
   const picked = columnKeys?.length ? meta.columns.filter((c) => columnKeys.includes(c.key)) : []
   const cols = picked.length ? picked : compact ? meta.columns.slice(0, 3) : meta.columns
   const [editing, setEditing] = useState<string>()
   const [draft, setDraft] = useState('')
-  const statusName = (st: Item['status']) => (st === 'approved' ? words.approved : st === 'dismissed' ? words.rejected : 'Open')
   const groupOf = (it: Item): string =>
-    groupBy === 'category' ? it.category : groupBy === 'severity' ? `${it.severity[0].toUpperCase()}${it.severity.slice(1)} priority` : groupBy === 'status' ? statusName(it.status) : String(it.cols?.[groupBy ?? ''] ?? '—')
+    groupBy === 'category' ? it.category : groupBy === 'severity' ? `${it.severity[0].toUpperCase()}${it.severity.slice(1)} priority` : groupBy === 'status' ? decisionText(wf, it) : String(it.cols?.[groupBy ?? ''] ?? '—')
   const groups: [string | null, Item[]][] = []
   if (groupBy) {
     const m = new Map<string, Item[]>()
@@ -793,7 +884,8 @@ export function ItemsTable({ wf, items, compact, columnKeys, groupBy }: { wf: Sp
     <tr key={it.id} className={`border-t border-slate-100 align-top hover:bg-slate-50/60 ${it.status === 'dismissed' ? 'text-slate-400' : ''}`}>
       {cols.map((c) => (
         <td key={c.key} className={`px-3.5 py-2.5 text-slate-700 ${c.align === 'right' ? 'text-right tabular-nums' : ''}`}>
-          {String(it.cols?.[c.key] ?? (it as unknown as Record<string, unknown>)[c.key] ?? '')}
+          {c === cols[0] && <span className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ background: TONE[toneOf(wf, it)].color }} title={TONE[toneOf(wf, it)].label} />}
+          {formatValue(it.cols?.[c.key] ?? (it as unknown as Record<string, unknown>)[c.key] ?? '', c.format, currency)}
           {c === cols[0] && !compact && (
             <div className="mt-0.5 max-w-[46ch] text-[11.5px] leading-snug text-slate-500">
               <div className="font-medium text-slate-700">{[groupBy !== 'category' && it.category, c.key !== 'title' && it.title].filter(Boolean).join(' · ')}</div>
@@ -824,24 +916,11 @@ export function ItemsTable({ wf, items, compact, columnKeys, groupBy }: { wf: Sp
         </td>
       ))}
       <td className="px-3.5 py-2.5">
-        <StatusBadge status={it.status} words={words} overrides={overrideOf(wf, it)} />
+        <StatusBadge wf={wf} it={it} />
       </td>
       <td className="whitespace-nowrap px-3.5 py-2 text-right">
         <span className="inline-flex gap-1">
-          {it.status === 'open' ? (
-            <>
-              <button title={words.approve} onClick={() => setItemStatus(wf.id, it.id, 'approved')} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium text-slate-600 hover:bg-green-50 hover:text-green-700">
-                <Check size={14} /> {words.approve}
-              </button>
-              <button title={words.reject} onClick={() => setItemStatus(wf.id, it.id, 'dismissed')} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium text-slate-600 hover:bg-red-50 hover:text-red-700">
-                <X size={14} /> {words.reject}
-              </button>
-            </>
-          ) : (
-            <button title="Undo the decision" onClick={() => setItemStatus(wf.id, it.id, 'open')} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-slate-500 hover:bg-slate-100">
-              <Undo2 size={13} /> Undo
-            </button>
-          )}
+          <ItemActions wf={wf} it={it} page={page} compact />
           <button
             title={it.note ? 'Edit note' : 'Add note'}
             onClick={() => {
@@ -876,7 +955,7 @@ export function ItemsTable({ wf, items, compact, columnKeys, groupBy }: { wf: Sp
               <tr className="border-t border-slate-200 bg-slate-50/70">
                 <td colSpan={span} className="px-3.5 py-2 text-[12px] font-semibold text-slate-700">
                   {name} <span className="font-normal text-slate-500">· {countOf(list.length, words.one, words.many)}{(() => {
-                    const t = groupTotal(cols, list)
+                    const t = groupTotal(cols, list, currency)
                     return t ? ` · ${t.label} ${t.text}` : ''
                   })()}</span>
                 </td>
@@ -932,7 +1011,7 @@ export function GenericPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow }) 
           {[
             ['Results', s.items.length],
             ['Open', s.items.filter((i) => i.status === 'open').length],
-            ['Approved', s.items.filter((i) => i.status === 'approved').length],
+            ['Decided', s.items.filter((i) => i.status === 'approved' || i.status === 'dismissed').length],
             ['Files', s.files.length],
           ].map(([k, v]) => (
             <div key={k as string} className="rounded-2xl border border-slate-200 bg-white p-4">
@@ -953,15 +1032,20 @@ export function OutputsPage({ wf, bare }: { wf: SpecWorkflow; bare?: boolean }) 
   const { state, generate, downloadOutput, send, generating, spec } = useApp()
   const s = state[wf.id]
   const w = wordsFor(wf)
-  const n = (st: Item['status']) => s.items.filter((i) => i.status === st).length
-  const decided = `${countOf(s.items.length, w.one, w.many)}: ${n('approved')} ${w.approved.toLowerCase()}, ${n('dismissed')} ${w.rejected.toLowerCase()}, ${n('open')} not yet decided. Claude includes them as the output’s instructions say.`
+  const decided = (o: SpecBlock) => {
+    const r = routedTo(wf, o.id, s.items)
+    const parts = decisionTally(wf, r.items)
+    return r.via
+      ? `Receives the ${w.many} marked ${r.via.map((v) => `“${v}”`).join(' or ')}: ${r.items.length} so far.`
+      : `${countOf(r.items.length, w.one, w.many)}${parts ? `: ${parts}` : ''}. Claude includes them as the output’s instructions say.`
+  }
   return (
     <div className={bare ? '' : 'mx-auto max-w-3xl'}>
       {!bare && <PageHeader title="Outputs" description={`Files produced by “${wf.name}”.`} />}
       {s.status !== 'done' && <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-[12.5px] text-amber-800">Run the workflow first to generate outputs.</div>}
       <div className="space-y-3">
         {wf.outputs.map((o) => (
-          <OutputCard key={o.id} o={o} ready={s.status === 'done'} done={!!s.generated[o.id]} busy={!!generating[o.id]} sub={decided} onGenerate={() => generate(wf, o)} onDownload={() => downloadOutput(wf, o)} accent={spec.accent} />
+          <OutputCard key={o.id} o={o} ready={s.status === 'done'} done={!!s.generated[o.id]} busy={!!generating[o.id]} sub={decided(o)} onGenerate={() => generate(wf, o)} onDownload={() => downloadOutput(wf, o)} accent={spec.accent} />
         ))}
         {wf.pushConnectors.map((c) => (
           <div key={c.id} className="flex items-center gap-4 rounded-2xl border border-slate-200 bg-white p-4">

@@ -16,6 +16,7 @@ export function makeBlockData(type: BlockType, partial: Partial<BlockData> = {})
     instructions: partial.instructions ?? '',
     considerations: partial.considerations ?? '',
     fields: { ...fields, ...(partial.fields ?? {}) },
+    ...(partial.spec ? { spec: partial.spec } : {}),
   }
 }
 

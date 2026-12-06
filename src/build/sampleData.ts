@@ -1,7 +1,9 @@
-import type { Domain, SpecWorkflow } from './spec'
+import type { Domain, SpecPage, SpecWorkflow } from './spec'
 import type { CategoryTone } from './design'
+import type { ActionTone, PageAction, ResultCategory } from '../lib/blockSpec'
 
-export type ItemStatus = 'open' | 'approved' | 'dismissed'
+/** open: waits for a person · approved / dismissed: decided (positive or neutral / negative) · info: reported for information */
+export type ItemStatus = 'open' | 'approved' | 'dismissed' | 'info'
 
 export interface Item {
   id: string
@@ -11,6 +13,8 @@ export interface Item {
   severity: 'high' | 'medium' | 'low'
   location: string
   status: ItemStatus
+  /** The action a person took on it (one of the page's actions) */
+  decision?: { label: string; done: string; tone: ActionTone }
   note?: string
   /** for tabular domains */
   cols?: Record<string, string | number>
@@ -55,25 +59,9 @@ export function plural(noun: string): string {
 /** "1 breach", "7 breaches" */
 export const countOf = (n: number, one: string, many = plural(one)) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
-/**
- * The decision words the flowchart's review blocks use, for apps designed before Claude
- * chose them: "Approve, reject, add a comment" → Approve / Reject.
- */
-function wordsFromBlocks(wf: SpecWorkflow): Pick<Words, 'approve' | 'approved' | 'reject' | 'rejected'> | undefined {
-  const t = wf.steps
-    .filter((s) => s.type === 'ui')
-    .map((s) => `${s.fields.actions ?? ''} ${s.instructions}`)
-    .join(' ')
-    .toLowerCase()
-  if (!t.trim()) return undefined
-  const yes = /\baccept/.test(t) && !/\bapprov/.test(t) ? ['Accept', 'Accepted'] : ['Approve', 'Approved']
-  const no = /\breject/.test(t) ? ['Reject', 'Rejected'] : /\bdismiss/.test(t) ? ['Dismiss', 'Dismissed'] : /\bdecline/.test(t) ? ['Decline', 'Declined'] : undefined
-  return no ? { approve: yes[0], approved: yes[1], reject: no[0], rejected: no[1] } : undefined
-}
-
 export function wordsFor(wf: SpecWorkflow): Words {
   const one = metaFor(wf).itemNoun
-  const l = wf.design?.actionLabels ?? wordsFromBlocks(wf)
+  const l = wf.design?.actionLabels
   return {
     one,
     many: wf.design?.itemNounPlural || plural(one),
@@ -267,38 +255,110 @@ export function generateItems(wf: SpecWorkflow): Item[] {
   }
 }
 
-/**
- * What a result's category means for the reviewer. Uses the design's tones; for designs
- * without them, reads the category name, then falls back to the result's severity.
- */
+/** What the workflow's Process blocks say about a category (meaning, whether a person decides it, what it already amounts to). */
+export function categoryOf(wf: SpecWorkflow, name: string): ResultCategory | undefined {
+  const n = name.trim().toLowerCase()
+  const specs = wf.design?.categorySpecs ?? wf.processes.flatMap((p) => p.spec?.produces?.categories ?? [])
+  return specs.find((c) => c.name.toLowerCase() === n)
+}
+
+/** What a result's category means for the reviewer, as the Process block defines it (else from its severity). */
 export function toneOf(wf: SpecWorkflow, it: Item): CategoryTone {
+  const c = categoryOf(wf, it.category)
+  if (c) return c.meaning === 'info' ? 'neutral' : c.meaning
   const t = wf.design?.categoryTones?.[it.category]
   if (t) return t
-  const c = it.category.toLowerCase()
-  if (/\b(discuss|review|query|queries|check|borderline|maybe|hold|pending|clarif)/.test(c)) return 'attention'
-  if (/\b(accept|pass|ok|ready|within|clean|match|approved|confirm|informational)/.test(c)) return 'good'
   return it.severity === 'high' ? 'problem' : it.severity === 'medium' ? 'attention' : 'neutral'
 }
 
-/**
- * The decision a result's category already amounts to ("Decline" → rejected), from the
- * design's categoryVerdicts, or, for designs without them, a category named after one of
- * the reviewer's decision words.
- */
-export function verdictOf(wf: SpecWorkflow, it: Item): Item['status'] | undefined {
-  const set = wf.design?.categoryVerdicts
-  if (set) return set[it.category] === 'approve' ? 'approved' : set[it.category] === 'reject' ? 'dismissed' : undefined
+/** The two decisions apps built before pages defined their own actions offer. */
+export function defaultActions(wf: SpecWorkflow): PageAction[] {
   const w = wordsFor(wf)
-  const c = it.category.trim().toLowerCase()
-  const stem = (x: string) => x.toLowerCase().replace(/e?d$/, '').replace(/e$/, '')
-  const named = (x: string) => new RegExp(`^${stem(x).replace(/[^a-z]/g, '')}(e|ed)?\\b`).test(c)
-  if ([w.approve, w.approved].some(named)) return 'approved'
-  if ([w.reject, w.rejected].some(named)) return 'dismissed'
+  return [
+    { label: w.approve, done: w.approved, tone: 'positive' },
+    { label: w.reject, done: w.rejected, tone: 'negative' },
+  ]
+}
+
+/** What a person can do to a result on a page: the page's own actions (empty: read-only). */
+export function actionsFor(wf: SpecWorkflow, page?: SpecPage): PageAction[] {
+  if (page?.actions) return page.actions
+  // a result list on a page without its own actions (the Outputs page, older apps): the first page that defines some
+  const defined = wf.pages.find((p) => p.actions?.length)?.actions
+  return defined ?? defaultActions(wf)
+}
+
+/** The action a result got, as a label ("Escalate"), including results decided before pages had their own actions. */
+export function decisionLabel(wf: SpecWorkflow, it: Item): string | undefined {
+  if (it.decision) return it.decision.label
+  if (it.status === 'approved' || it.status === 'dismissed') {
+    const w = wordsFor(wf)
+    return it.status === 'approved' ? w.approve : w.reject
+  }
   return undefined
 }
 
-/** The category a reviewer's decision overrides, when they decided against the step's own verdict. */
+/** What a result shows about its decision: "Escalated", "For information", "Not yet decided". */
+export function decisionText(wf: SpecWorkflow, it: Item): string {
+  if (it.decision) return it.decision.done
+  const w = wordsFor(wf)
+  return it.status === 'approved' ? w.approved : it.status === 'dismissed' ? w.rejected : it.status === 'info' ? 'For information' : 'Not yet decided'
+}
+
+/** "1 escalated, 2 closed, 1 not yet decided": decided first (in the page's action order), then for information, then still open. */
+export function decisionTally(wf: SpecWorkflow, items: Item[], textOf: (it: Item) => string = (it) => decisionText(wf, it)): string {
+  const tally = new Map<string, { n: number; rank: number }>()
+  const order = actionsFor(wf).map((a) => a.done.toLowerCase())
+  for (const it of items) {
+    const t = textOf(it)
+    const at = order.indexOf(decisionText(wf, it).toLowerCase())
+    const rank = it.status === 'open' ? 1000 : it.status === 'info' ? 999 : at < 0 ? 998 : at
+    const cur = tally.get(t)
+    tally.set(t, { n: (cur?.n ?? 0) + 1, rank })
+  }
+  return [...tally].sort((a, b) => a[1].rank - b[1].rank).map(([k, v]) => `${v.n} ${k.toLowerCase()}`).join(', ')
+}
+
+/** The item after a person takes an action on it (null undoes the decision). */
+export function decide(wf: SpecWorkflow, it: Item, action: PageAction | null): Item {
+  if (!action) return { ...it, decision: undefined, status: needsDecision(wf, it) ? 'open' : 'info' }
+  return { ...it, decision: { label: action.label, done: action.done, tone: action.tone }, status: action.tone === 'negative' ? 'dismissed' : 'approved' }
+}
+
+/** False for results in a category the Process block reports only for information. */
+export function needsDecision(wf: SpecWorkflow, it: Pick<Item, 'category'>): boolean {
+  return categoryOf(wf, it.category)?.decide !== false
+}
+
+/** New results: those reported for information don't wait for anyone. */
+export function settle(wf: SpecWorkflow, items: Item[]): Item[] {
+  return items.map((i) => (i.status === 'open' && !needsDecision(wf, i) ? { ...i, status: 'info' as const } : i))
+}
+
+/** The action a result's category already amounts to (from the Process block), for showing overrides. */
+export function expectedOf(wf: SpecWorkflow, it: Item): string | undefined {
+  const c = categoryOf(wf, it.category)
+  if (c) return c.expect
+  const v = wf.design?.categoryVerdicts?.[it.category]
+  const w = wordsFor(wf)
+  return v === 'approve' ? w.approve : v === 'reject' ? w.reject : undefined
+}
+
+/** The category a reviewer's decision overrides, when they decided against what it already amounted to. */
 export function overrideOf(wf: SpecWorkflow, it: Item): string | undefined {
-  const v = verdictOf(wf, it)
-  return v && it.status !== 'open' && it.status !== v ? it.category : undefined
+  const want = expectedOf(wf, it)
+  const got = decisionLabel(wf, it)
+  return want && got && got.toLowerCase() !== want.toLowerCase() ? it.category : undefined
+}
+
+/**
+ * The results an Output (or push connector) receives. A connection into it from a page,
+ * labelled with one of that page's actions ("Escalate"), sends it only the results that
+ * got that action; otherwise it receives every result.
+ */
+export function routedTo(wf: SpecWorkflow, targetId: string, items: Item[]): { items: Item[]; via?: string[] } {
+  const uiIds = new Set(wf.steps.filter((s) => s.type === 'ui').map((s) => s.id))
+  const labels = wf.links.filter((l) => l.target === targetId && l.label && uiIds.has(l.source)).map((l) => l.label!.toLowerCase())
+  if (!labels.length) return { items }
+  return { items: items.filter((i) => labels.includes((decisionLabel(wf, i) ?? '').toLowerCase())), via: [...new Set(wf.links.filter((l) => l.target === targetId && l.label && uiIds.has(l.source)).map((l) => l.label!))] }
 }

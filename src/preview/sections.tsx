@@ -3,9 +3,9 @@ import { AlertTriangle, Check, CheckCircle2, Circle, FileWarning, MinusCircle, P
 import type { SpecPage, SpecWorkflow } from '../build/spec'
 import type { Section, SectionWidth, ValueRef } from '../build/sections'
 import type { Column, Item } from '../build/sampleData'
-import { metaFor, overrideOf, wordsFor } from '../build/sampleData'
+import { decisionText, metaFor } from '../build/sampleData'
 import { useApp, type WfState } from './state'
-import { Btn, DocumentViewer, ItemsTable, OutputsPage, PageHeader, ReviewPage, SourceNote, StatusBadge, UploadPage } from './pages'
+import { Btn, DocumentViewer, ItemActions, ItemsTable, OutputsPage, PageHeader, ReviewPage, SourceNote, StatusBadge, UploadPage } from './pages'
 
 /* ------------------------------ values ------------------------------ */
 
@@ -56,29 +56,32 @@ export function sumOnce(items: Item[], column: string): number {
   return t
 }
 
-/** How a column's values read: its stated format, or what the values look like. */
-export function columnFormat(col: Column, items: Item[]): NonNullable<Column['format']> {
-  if (col.format) return col.format
-  const raw = items.map((i) => String(i.cols?.[col.key] ?? '')).filter((v) => v.trim())
-  if (!raw.length || raw.some((v) => toNumber(v) === null)) return 'text'
-  if (raw.some((v) => v.includes('%'))) return 'percent'
-  if (raw.some((v) => /[$€£¥]|\.\d{2}\b/.test(v))) return 'money'
-  return 'number'
+/** How a column's values read: as its Process block defines it (text when it doesn't say). */
+export function columnFormat(col: Column): NonNullable<Column['format']> {
+  return col.format ?? 'text'
+}
+
+/** "$1,234.50" for money, "1,234" for numbers, "12%" for percentages, text as reported. */
+export function formatValue(raw: unknown, format: Column['format'], currency = ''): string {
+  const t = raw === undefined || raw === null ? '' : String(raw)
+  if (!t.trim() || !format || format === 'text') return t
+  const n = toNumber(t)
+  if (n === null || !/\d/.test(t) || /[a-z]{3,}/i.test(t)) return t
+  if (format === 'percent') return t.includes('%') ? t : `${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}%`
+  if (format === 'number') return n.toLocaleString('en-US', { maximumFractionDigits: 2 })
+  return `${n < 0 ? '-' : ''}${currency}${money(Math.abs(n))}`
 }
 
 /**
- * The column a group's subtotal adds up, and the subtotal in that column's format, or
- * null when no shown column makes sense to add (scores, ratings, percentages, text).
+ * The subtotal of a group of rows: the first shown column the Process block marks as
+ * adding up, in its format. Null when none does, or no row in the group has a value.
  */
-export function groupTotal(cols: Column[], items: Item[]): { label: string; text: string } | null {
-  const NOT_ADDED = /\b(score|rating|rank|grade|age|year|level|id|no\.?|#|band|tier|priority)\b/i
+export function groupTotal(cols: Column[], items: Item[], currency = ''): { label: string; text: string } | null {
   for (const c of cols) {
-    if (c.align !== 'right' || c.total === false) continue
-    const f = columnFormat(c, items)
-    if (f === 'text' || f === 'percent') continue
-    if (c.total !== true && f === 'number' && NOT_ADDED.test(`${c.label} ${c.key.replace(/([a-z])([A-Z])/g, '$1 $2')}`)) continue
+    if (c.total !== true) continue
+    if (!items.some((i) => toNumber(i.cols?.[c.key]) !== null)) continue
     const n = sumOnce(items, c.key)
-    return { label: c.label, text: f === 'money' ? money(n) : n.toLocaleString('en-US', { maximumFractionDigits: 2 }) }
+    return { label: c.label, text: formatValue(String(n), c.format === 'money' ? 'money' : 'number', currency) }
   }
   return null
 }
@@ -103,12 +106,16 @@ function resolve(v: ValueRef, wf: SpecWorkflow, s: WfState): { text: string; num
       return { text: String(s.files.length), num: s.files.length }
     case 'sum': {
       const n = sumOnce(items.filter((i) => i.status !== 'dismissed'), v.column ?? '')
-      return { text: money(n), num: n }
+      const col = wf.design?.columns.find((c) => c.key === v.column)
+      return { text: formatValue(String(n), col?.format === 'number' ? 'number' : 'money', wf.design?.currency), num: n }
     }
     case 'figure': {
       const raw = figuresOf(wf, s)[v.figure ?? '']
       if (raw === undefined || raw === '') return { text: '—', num: null }
-      return formatFigure(raw, v.format)
+      const spec = wf.design?.figureSpecs?.find((f) => f.key === v.figure)
+      const format = v.format ?? (spec ? (spec.type === 'date' ? 'text' : spec.type) : undefined)
+      const r = formatFigure(raw, format)
+      return format === 'money' && wf.design?.currency && r.num !== null ? { ...r, text: formatValue(raw, 'money', wf.design.currency) } : r
     }
   }
 }
@@ -150,7 +157,7 @@ export function ComposedPage({ page, wf }: { page: SpecPage; wf: SpecWorkflow })
                 </div>
               </Card>
             ) : (
-              <SectionView sec={sec} wf={wf} sectionKey={`${page.id}#${i}`} />
+              <SectionView sec={sec} wf={wf} page={page} sectionKey={`${page.id}#${i}`} />
             )}
           </div>
         ))}
@@ -189,7 +196,7 @@ function Card({ title, children, actions }: { title?: string; children: ReactNod
   )
 }
 
-function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; sectionKey: string }) {
+function SectionView({ sec, wf, page, sectionKey }: { sec: Section; wf: SpecWorkflow; page: SpecPage; sectionKey: string }) {
   const app = useApp()
   const s = app.state[wf.id]
   const accent = app.spec.accent
@@ -264,7 +271,7 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
     case 'findings':
       return (
         <Card title={sec.title ?? defaultTitle(sec)}>
-          <ReviewPage wf={wf} bare categories={sec.categories} />
+          <ReviewPage wf={wf} page={page} bare categories={sec.categories} />
         </Card>
       )
 
@@ -273,13 +280,13 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
       return (
         <div>
           {sec.title && <h2 className="mb-2 text-[14px] font-semibold text-slate-800">{sec.title}</h2>}
-          <ItemsTable wf={wf} items={items} columnKeys={sec.columns} groupBy={sec.groupBy} />
+          <ItemsTable wf={wf} page={page} items={items} columnKeys={sec.columns} groupBy={sec.groupBy} />
         </div>
       )
     }
 
     case 'records':
-      return <RecordsSection wf={wf} title={sec.title} fields={sec.fields} />
+      return <RecordsSection wf={wf} page={page} title={sec.title} fields={sec.fields} />
 
     case 'comparison':
       return (
@@ -289,7 +296,7 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
               <div key={it.id} className="rounded-xl border border-slate-200 p-3">
                 <div className="flex items-center gap-2">
                   <span className="flex-1 text-[13px] font-semibold text-slate-800">{it.title}</span>
-                  <StatusBadge status={it.status} words={wordsFor(wf)} overrides={overrideOf(wf, it)} />
+                  <StatusBadge wf={wf} it={it} />
                 </div>
                 <div className="mt-2 grid gap-2 md:grid-cols-2">
                   {[
@@ -302,7 +309,9 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
                     </div>
                   ))}
                 </div>
-                <ItemActions it={it} wf={wf} />
+                <div className="mt-2">
+                  <ItemActions it={it} wf={wf} page={page} />
+                </div>
               </div>
             ))}
           </div>
@@ -322,7 +331,7 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
       const groups = new Map<string, number>()
       for (const it of s.items) {
         if (sec.measure && it.status === 'dismissed') continue
-        const key = sec.groupBy === 'severity' ? it.severity : sec.groupBy === 'status' ? it.status : it.category
+        const key = sec.groupBy === 'severity' ? it.severity : sec.groupBy === 'status' ? decisionText(wf, it) : it.category
         const add = sec.measure ? Math.abs(toNumber(it.cols?.[sec.measure.column]) ?? 0) : 1
         groups.set(key, (groups.get(key) ?? 0) + add)
       }
@@ -332,10 +341,10 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
         <Card title={sec.title}>
           <div className="space-y-2.5">
             {rows.map(([k, v]) => (
-              <div key={k} title={`${k}: ${sec.measure ? money(v) : v}`}>
+              <div key={k} title={`${k}: ${v}`}>
                 <div className="mb-1 flex justify-between gap-3 text-[12px]">
                   <span className="truncate text-slate-600">{k}</span>
-                  <span className="shrink-0 tabular-nums text-slate-500">{sec.measure ? money(v) : v}</span>
+                  <span className="shrink-0 tabular-nums text-slate-500">{sec.measure ? formatValue(String(v), wf.design?.columns.find((c) => c.key === sec.measure!.column)?.format === 'number' ? 'number' : 'money', wf.design?.currency) : v}</span>
                 </div>
                 <div className="h-2.5 rounded-full bg-slate-100">
                   <div className="h-full rounded-full" style={{ width: `${(v / max) * 100}%`, background: accent }} />
@@ -440,30 +449,7 @@ function SectionView({ sec, wf, sectionKey }: { sec: Section; wf: SpecWorkflow; 
   }
 }
 
-function ItemActions({ it, wf }: { it: Item; wf: SpecWorkflow }) {
-  const { setItemStatus } = useApp()
-  const w = wordsFor(wf)
-  return (
-    <div className="mt-2 flex gap-1.5">
-      {it.status === 'open' ? (
-        <>
-          <Btn small primary onClick={() => setItemStatus(wf.id, it.id, 'approved')}>
-            <Check size={13} /> {w.approve}
-          </Btn>
-          <Btn small onClick={() => setItemStatus(wf.id, it.id, 'dismissed')}>
-            {w.reject}
-          </Btn>
-        </>
-      ) : (
-        <Btn small onClick={() => setItemStatus(wf.id, it.id, 'open')}>
-          Undo
-        </Btn>
-      )}
-    </div>
-  )
-}
-
-function RecordsSection({ wf, title, fields }: { wf: SpecWorkflow; title?: string; fields?: string[] }) {
+function RecordsSection({ wf, page, title, fields }: { wf: SpecWorkflow; page: SpecPage; title?: string; fields?: string[] }) {
   const { state, editItem } = useApp()
   const s = state[wf.id]
   const cols = metaFor(wf).columns
@@ -479,7 +465,7 @@ function RecordsSection({ wf, title, fields }: { wf: SpecWorkflow; title?: strin
                 <div className="text-[13.5px] font-semibold text-slate-800">{it.title}</div>
                 <div className="text-[11.5px] text-slate-400">{it.location}</div>
               </div>
-              <StatusBadge status={it.status} words={wordsFor(wf)} overrides={overrideOf(wf, it)} />
+              <StatusBadge wf={wf} it={it} />
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2">
               {shown.map((c) => (
@@ -494,7 +480,9 @@ function RecordsSection({ wf, title, fields }: { wf: SpecWorkflow; title?: strin
               ))}
             </div>
             {it.detail && <p className="mt-2 text-[12px] text-slate-500">{it.detail}</p>}
-            <ItemActions it={it} wf={wf} />
+            <div className="mt-2">
+              <ItemActions it={it} wf={wf} page={page} />
+            </div>
           </div>
         ))}
       </div>

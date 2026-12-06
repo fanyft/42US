@@ -7,7 +7,7 @@ import { isBlock } from './types'
 import { useProject } from './state/useProject'
 import { appStateKey, buildKey, chatKey, readJSON, removeKey, writeJSON } from './state/projects'
 import { getWorkflows, workflowOf, type Workflow } from './lib/graph'
-import { applyActions, stripMarks } from './lib/applyActions'
+import { adoptSpecs, applyActions, stripMarks } from './lib/applyActions'
 import { skillsOf } from './lib/skills'
 import { blankProject, makeBlockData, sampleProject, NODE_W } from './lib/sample'
 import { uid } from './lib/id'
@@ -16,7 +16,7 @@ import { HostedClaudeProvider } from './ai/hosted'
 import { suggestionsFor } from './ai/mock'
 import type { ChatMessage, Proposal, Scope } from './ai/types'
 import { compileApp, fingerprint, updateApp, type AppSpec } from './build/spec'
-import { DESIGN_VERSION, analyzeFlow, applyAnswers, designApp, generateSampleInputs, reviewDesign, skillsBrief, type FlowAnalysis } from './build/design'
+import { DESIGN_VERSION, analyzeFlow, applyAnswers, checkDesigns, designApp, draftSpecs, generateSampleInputs, skillsBrief, specsFromDesign, type FlowAnalysis, type SpecDraft } from './build/design'
 import { extractText } from './build/fileText'
 import TopBar from './components/TopBar'
 import BlockLibrary from './components/BlockLibrary'
@@ -98,7 +98,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     error?: string
     designing?: string[]
     noAiReason?: string
-    stage?: 'analyzing' | 'questions' | 'applying' | 'designing' | 'reviewing' | 'sampling' | 'done'
+    stage?: 'analyzing' | 'questions' | 'applying' | 'drafting' | 'designing' | 'reviewing' | 'sampling' | 'done'
     stageStartedAt?: number
     /** How Claude changed the flowchart from the answers to its questions */
     answerChanges?: string[]
@@ -108,9 +108,13 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     round?: number
     /** What the sample-data pass is doing right now */
     sampleProgress?: string
-    times?: { analyze?: number; design?: number; review?: number; sample?: number }
+    times?: { analyze?: number; draft?: number; design?: number; review?: number; sample?: number }
     analysis?: FlowAnalysis
-    fixes?: string[]
+    /** Problems found checking the blocks' details against each other */
+    checks?: string[]
+    /** Details Claude wrote on blocks that didn't define them */
+    proposed?: SpecDraft['proposed']
+    draftError?: string
     /** Redesigning an app made by an older Flowbuild, keeping its sample files and results */
     upgrade?: boolean
   } | null>(null)
@@ -302,7 +306,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     messages
       .filter((m) => m.role === 'user')
       .slice(-12)
-      .map((m) => m.text.slice(0, 400))
+      .map((m) => m.text.slice(0, 2000))
 
   /** The saved brief, decision log and (for a block) its surroundings, for an AI request */
   const contextFor = (p: Project, scope: Scope, selectedId?: string) => aiContext(p, knowRef.current, { scope, selectedId, skillsFor }) || undefined
@@ -515,57 +519,78 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
     const skillText = skillsBrief(spec.workflows.filter((w) => !redesign || redesign.has(w.id)), skillsFor)
     const patch = (p: Partial<NonNullable<typeof building>>) => seq === buildSeq.current && setBuilding((b) => (b ? { ...b, ...p, times: { ...b.times, ...p.times } } : b))
     const secsSince = (t: number) => Math.round((Date.now() - t) / 1000)
-    const times: { analyze?: number; design?: number; review?: number; sample?: number } = { analyze: resume?.analyzeSecs }
+    const times: { analyze?: number; draft?: number; design?: number; review?: number; sample?: number } = { analyze: resume?.analyzeSecs }
 
-    // Passes 2 and 3: design from the analysis, then review and correct the design
+    // The spec for a version of the flowchart, the same way as above
+    const specFor = (p: Project) => (built && (mode === 'update' || mode === 'redesign' || mode === 'upgrade') ? updateApp(built, p, messages, mode === 'redesign') : compileApp(p, messages))
+
+    // Pass 2: the details the app is built from go on the flowchart; 3: content; 4: checks; 5: sample data
     const designAndReview = async (analysis?: FlowAnalysis) => {
+      const t0 = Date.now()
+      patch({ stage: 'drafting', stageStartedAt: t0, pending: true, analysis })
+      let proj = clean
+      let cur = spec
+      let ids = redesign
+      let proposed: SpecDraft['proposed'] = []
+      let draftError: string | undefined
+      try {
+        // An app made before blocks carried specs keeps what Claude designed then, written onto its blocks
+        const legacy = upgrading ? spec.workflows.filter((w) => !ids || ids.has(w.id)).flatMap(specsFromDesign) : []
+        if (legacy.length) {
+          proj = applyActions(proj, legacy).project
+          cur = specFor(proj)
+        }
+        const d = await draftSpecs(ai!, proj, cur, chatNotes, ids, analysis, skillText)
+        proposed = d.proposed
+        if (d.actions.length) proj = applyActions(proj, d.actions).project
+        if (legacy.length || d.actions.length) {
+          cur = specFor(proj)
+          if (ids) ids = new Set([...ids, ...cur.workflows.filter((w) => !w.design || w.steps.some((b) => proposed.some((x) => x.blockId === b.id))).map((w) => w.id)])
+          const drafted = proj
+          store.update((p) => adoptSpecs(p, drafted))
+        }
+      } catch (e) {
+        draftError = (e as Error).message
+      }
+      if (seq !== buildSeq.current) return
+      times.draft = secsSince(t0)
       const t1 = Date.now()
-      patch({ stage: 'designing', stageStartedAt: t1, pending: true, analysis })
+      patch({ spec: cur, designing: ids ? [...ids] : undefined, stage: 'designing', stageStartedAt: t1, proposed, draftError, times: { draft: times.draft } })
       let designed: AppSpec
       try {
-        designed = await designApp(ai!, clean, spec, chatNotes, redesign, analysis, skillText)
+        designed = await designApp(ai!, proj, cur, chatNotes, ids, analysis, skillText)
       } catch (e) {
         const msg = (e as Error).message
-        patch({ spec: { ...spec, notes: [`Claude couldn’t design the app (${msg}); built-in templates were used.`, ...spec.notes] }, pending: false, stage: 'done', error: msg })
+        patch({ spec: { ...cur, notes: [`Claude couldn’t write the app’s content (${msg}); built-in templates were used.`, ...cur.notes] }, pending: false, stage: 'done', error: msg })
         return
       }
       if (seq !== buildSeq.current) return
       times.design = secsSince(t1)
-      const t2 = Date.now()
-      patch({ spec: designed, stage: 'reviewing', stageStartedAt: t2, times: { design: times.design } })
-      let reviewed = designed
-      let fixes: string[] = []
-      try {
-        const r = await reviewDesign(ai!, clean, designed, analysis, redesign, skillText)
-        reviewed = r.spec
-        fixes = r.fixes
-        times.review = secsSince(t2)
-      } catch {
-        /* keep the unreviewed design */
-      }
-      if (seq !== buildSeq.current) return
-      // Pass 4: sample input files for every Document block, with planted issues and an answer key
+      // Pass 4: the details are exact, so checking them needs no AI
+      const checks = checkDesigns(designed, ids)
+      times.review = 0
       const t3 = Date.now()
-      patch({ spec: reviewed, stage: 'sampling', stageStartedAt: t3, fixes, times: { review: times.review } })
-      let withSamples = reviewed
+      patch({ spec: designed, stage: 'sampling', stageStartedAt: t3, checks, times: { design: times.design, review: 0 } })
+      let withSamples = designed
       // An upgrade keeps the sample files a workflow already has (and so its answer key and results)
-      const sampleIds = upgrading ? new Set(reviewed.workflows.filter((w) => (!redesign || redesign.has(w.id)) && !w.sampleKit).map((w) => w.id)) : redesign
+      const sampleIds = upgrading ? new Set(designed.workflows.filter((w) => (!ids || ids.has(w.id)) && !w.sampleKit).map((w) => w.id)) : ids
       if (!sampleIds || sampleIds.size)
         try {
-          withSamples = await generateSampleInputs(ai!, clean, reviewed, analysis, sampleIds, (msg) => seq === buildSeq.current && patch({ sampleProgress: msg }), skillText)
+          withSamples = await generateSampleInputs(ai!, proj, designed, analysis, sampleIds, (msg) => seq === buildSeq.current && patch({ sampleProgress: msg }), skillText)
           times.sample = secsSince(t3)
         } catch {
           /* the app still works with the built-in sample files */
         }
       if (seq !== buildSeq.current) return
       const total = secsSince(startedAt)
-      const parts = [times.analyze !== undefined && `study ${times.analyze}s`, `design ${times.design}s`, times.review !== undefined && `review ${times.review}s`, times.sample !== undefined && `sample data ${times.sample}s`].filter(Boolean).join(', ')
-      const kits = withSamples.workflows.filter((w) => w.sampleKit && (!redesign || redesign.has(w.id)))
+      const parts = [times.analyze !== undefined && `study ${times.analyze}s`, `details ${times.draft}s`, `content ${times.design}s`, times.sample !== undefined && `sample data ${times.sample}s`].filter(Boolean).join(', ')
+      const kits = withSamples.workflows.filter((w) => w.sampleKit && (!ids || ids.has(w.id)))
       const notes = [
-        `Designed by Claude in ${total}s (${parts}) from your flowchart, connections and instructions.`,
-        ...(upgrading ? ['Upgraded to the current design: sample files, results and review decisions were kept.'] : []),
-        ...(fixes.length ? [`Claude’s review fixed: ${fixes.join('; ')}`] : []),
-        ...withSamples.workflows.filter((w) => (!redesign || redesign.has(w.id)) && w.design?.limits?.length).map((w) => `Not exactly as the flowchart asks (${w.name}): ${w.design!.limits!.join('; ')}`),
+        `Built by Claude in ${total}s (${parts}) from your flowchart and the details on its blocks.`,
+        ...(upgrading ? ['Upgraded to the current design: what Claude designed before is now on your blocks; sample files, results and review decisions were kept.'] : []),
+        ...(proposed.length ? [`Claude proposed details for ${proposed.map((x) => `“${x.name}”`).join(', ')}: check them on the flowchart.`] : []),
+        ...(checks.length ? [`To fix on the flowchart: ${checks.join(' ')}`] : []),
+        ...withSamples.workflows.filter((w) => (!ids || ids.has(w.id)) && w.design?.limits?.length).map((w) => `Not exactly as the flowchart asks (${w.name}): ${w.design!.limits!.join('; ')}`),
         ...(kits.length ? [`Claude created ${kits.reduce((n, w) => n + w.sampleKit!.files.length, 0)} sample input file(s) with ${kits.reduce((n, w) => n + w.sampleKit!.expected.length, 0)} planted issue(s) to find.`] : []),
       ]
       patch({ spec: { ...withSamples, notes: [...notes, ...withSamples.notes] }, stage: 'done', pending: false, times: { sample: times.sample } })
@@ -961,7 +986,7 @@ export default function App({ projectId, projectsMenu, onSaved, startWithAI }: A
           </button>
         </div>
       </Modal>
-      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} stage={building.stage} stageStartedAt={building.stageStartedAt} times={building.times} analysis={building.analysis} fixes={building.fixes} sampleProgress={building.sampleProgress} answerChanges={building.answerChanges} answerError={building.answerError} round={building.round} onSkip={() => continueBuild.current?.()} />}
+      {building && <BuildOverlay key={building.startedAt} spec={building.spec} mode={building.mode} onDone={onBuilt} pending={building.pending} ai={building.ai} startedAt={building.startedAt} error={building.error} designing={building.designing} onAnswer={answerQuestions} noAiReason={building.noAiReason} stage={building.stage} stageStartedAt={building.stageStartedAt} times={building.times} analysis={building.analysis} checks={building.checks} proposed={building.proposed} draftError={building.draftError} sampleProgress={building.sampleProgress} answerChanges={building.answerChanges} answerError={building.answerError} round={building.round} onSkip={() => continueBuild.current?.()} />}
     </div>
   )
 }

@@ -40,6 +40,18 @@ const toneStyle: Record<ChangeTone, { icon: typeof Plus; cls: string }> = {
   app: { icon: Globe, cls: 'bg-amber-50 text-amber-700' },
 }
 
+/** Suggestions without repeats (ignoring case and punctuation), leaving out any in `skip`. */
+function uniqueChips(list: string[], skip: string[] = []): string[] {
+  const norm = (x: string) => x.toLowerCase().replace(/[^\w\s]/g, '').replace(/\s+/g, ' ').trim()
+  const seen = new Set(skip.map(norm))
+  return list.filter((x) => {
+    const k = norm(x)
+    if (!k || seen.has(k)) return false
+    seen.add(k)
+    return true
+  })
+}
+
 export default function AssistantPanel(p: Props) {
   const [text, setText] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -55,6 +67,8 @@ export default function AssistantPanel(p: Props) {
     if (p.focusKey) inputRef.current?.focus()
   }, [p.focusKey])
 
+  // chips the latest reply already offers aren't repeated in the bar below
+  const shownChips = [...p.messages].reverse().find((m) => m.role === 'assistant')?.suggestions ?? []
   const send = (t = text) => {
     if ((!t.trim() && !files.length) || p.busy) return
     p.onSend(t.trim(), files)
@@ -177,7 +191,7 @@ export default function AssistantPanel(p: Props) {
               )}
               {m.suggestions && m.suggestions.length > 0 && (
                 <div className="ml-8 mt-2 flex flex-wrap gap-1.5">
-                  {m.suggestions.map((s) => (
+                  {uniqueChips(m.suggestions).map((s) => (
                     <button key={s} onClick={() => send(s)} className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11.5px] text-slate-600 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700">
                       {s}
                     </button>
@@ -196,7 +210,7 @@ export default function AssistantPanel(p: Props) {
 
       <div className="border-t border-slate-100 p-3">
         <div className="mb-2 flex gap-1.5 overflow-x-auto pb-0.5 scroll-thin">
-          {p.suggestions.map((s) => (
+          {uniqueChips(p.suggestions, shownChips).map((s) => (
             <button
               key={s}
               onClick={() => send(s)}

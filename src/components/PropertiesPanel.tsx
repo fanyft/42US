@@ -8,6 +8,7 @@ import { AutoTextarea, Label, RichText } from './ui'
 import { useSkills } from './skillsContext'
 import { SKILL_BLOCKS, latest } from '../lib/skills'
 import type { Workflow } from '../lib/graph'
+import { SpecEditor } from './SpecEditor'
 
 interface Props {
   project: Project
@@ -160,6 +161,8 @@ function BlockProps({ node, project, provider, onUpdateBlock, onDuplicate, onDel
           </div>
         )}
       </div>
+
+      <SpecEditor node={node} project={project} set={(spec) => set({ spec }, 'spec')} />
 
       {def.fields.map((f) =>
         f.options ? (
@@ -342,6 +345,8 @@ function HeadingProps({ node, onUpdateHeading, onDelete, workflows }: Props & { 
 function EdgeProps({ edge, project, onUpdateEdge, onDeleteEdge }: Props & { edge: AppEdge }) {
   const s = project.nodes.find((n) => n.id === edge.source) as BlockNode | undefined
   const t = project.nodes.find((n) => n.id === edge.target) as BlockNode | undefined
+  // labels that mean something to the app: the page's actions, or the decision rule's paths
+  const choices = s?.data.type === 'ui' ? (s.data.spec?.page?.actions.map((a) => a.label) ?? []) : s?.data.type === 'decision' ? [s.data.spec?.rule?.then, s.data.spec?.rule?.else].filter((x): x is string => !!x) : []
   return (
     <div className="animate-fade-in space-y-4 p-4">
       <div className="flex items-center gap-2.5">
@@ -366,7 +371,22 @@ function EdgeProps({ edge, project, onUpdateEdge, onDeleteEdge }: Props & { edge
           onChange={(e) => onUpdateEdge(edge.id, e.target.value)}
           className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13px] focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-100"
         />
-        <p className="mt-1.5 text-[11.5px] text-slate-400">Labels help describe decision paths.</p>
+        {choices.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {choices.map((c) => (
+              <button key={c} onClick={() => onUpdateEdge(edge.id, edge.label === c ? '' : c)} className={`rounded-lg border px-2 py-0.5 text-[12px] ${edge.label === c ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+                {c}
+              </button>
+            ))}
+          </div>
+        )}
+        <p className="mt-1.5 text-[11.5px] leading-snug text-slate-400">
+          {s?.data.type === 'ui'
+            ? 'Label it with one of the page’s actions to send only the results that got that action along this connection; leave it empty to send all of them.'
+            : s?.data.type === 'decision'
+              ? 'The decision’s rule names the path it takes by this label.'
+              : 'Labels help describe the flow.'}
+        </p>
       </div>
     </div>
   )

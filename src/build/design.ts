@@ -2,9 +2,12 @@ import type { AIAction, AIProvider } from '../ai/types'
 import { serialize, toAction, type RawAction } from '../ai/live'
 import { skillsPrompt, type SkillVersion } from '../lib/skills'
 import type { Project, ProjectTemplate } from '../types'
-import type { AppSpec, SpecBlock, SpecPage, SpecWorkflow } from './spec'
-import { SECTION_CATALOG, cleanSection, figureKeys, type Section } from './sections'
-import { overrideOf, wordsFor, type Column, type Item } from './sampleData'
+import type { AppSpec, SpecBlock, SpecWorkflow } from './spec'
+import { SECTION_CATALOG, figureKeys, type Section } from './sections'
+import { decisionTally, decisionText, overrideOf, routedTo, wordsFor, type Column, type Item } from './sampleData'
+import { cleanBlockSpec, specText, type BlockSpec, type PageAction, type ResultCategory, type ResultFigure, type SpecPart } from '../lib/blockSpec'
+import { checkWorkflow, hasSpecs, pagesOf, structureOf } from './structure'
+import { isBlock } from '../types'
 
 /**
  * What Claude designs for one workflow: how it understood the workflow, what the
@@ -39,10 +42,18 @@ export interface WorkflowDesign {
   decisionRules?: DecisionRule[]
   /** How the design was made (older designs can be upgraded in place) */
   version?: number
+  /** What each category means and whether a person decides it (from the Process blocks) */
+  categorySpecs?: ResultCategory[]
+  /** Single values the steps report for the whole run */
+  figureSpecs?: ResultFigure[]
+  /** Currency symbol for money fields */
+  currency?: string
+  /** Problems found checking the blocks' specs against each other */
+  checks?: string[]
 }
 
 /** Bump when designs gain features an existing app can only get by being redesigned. */
-export const DESIGN_VERSION = 3
+export const DESIGN_VERSION = 4
 
 /**
  * A Decision that depends only on how many results the earlier steps found, e.g.
@@ -102,6 +113,20 @@ export interface DecisionResult {
   reason: string
 }
 
+/** The categories and fields results use, as the workflow's Process blocks define them, for run prompts. */
+export function resultShapeText(wf: SpecWorkflow, block?: SpecBlock): string {
+  const d = wf.design
+  const own = block?.spec?.produces
+  const cats = own?.categories ?? d?.categorySpecs
+  const catText = cats?.length
+    ? cats.map((c) => `${c.name} (${c.meaning === 'info' ? 'for information' : c.meaning}${c.decide ? '' : ', no decision needed'})`).join('; ')
+    : d?.categories.join(', ') || '(choose sensible ones)'
+  const cols = own?.fields.length ? own.fields.map((f) => `${f.key} = ${f.label} (${f.type})`) : (d?.columns ?? []).map((c) => `${c.key} = ${c.label}${c.format ? ` (${c.format})` : ''}`)
+  const cur = own?.currency ?? d?.currency
+  return `Report results using exactly these categories: ${catText}.
+Fields (keys for "cols"): ${cols.join(', ') || '(none)'}${cur ? `. Money is in ${cur}; give amounts as plain numbers like "1234.50"` : ''}.`
+}
+
 export const ITEM_SHAPE = `{"title": string, "detail": string (1-2 sentences, specific amounts/dates/references), "category": one of the categories, "severity": "high"|"medium"|"low", "location": string (file and page/row/section), "cols": {<column key>: string value, ...}}`
 
 function fieldsText(s: SpecBlock) {
@@ -117,7 +142,8 @@ export function workflowBrief(w: SpecWorkflow): string {
   const blocks = w.steps
     .map((s) => {
       const f = fieldsText(s)
-      return `- [${s.type}] id=${s.id} "${s.name}": ${s.instructions || '(no instructions)'}${s.considerations ? ` | Considerations: ${s.considerations}` : ''}${f ? ` | ${f}` : ''}`
+      const sp = specText(s.type, s.spec)
+      return `- [${s.type}] id=${s.id} "${s.name}": ${s.instructions || '(no instructions)'}${s.considerations ? ` | Considerations: ${s.considerations}` : ''}${f ? ` | ${f}` : ''}${sp ? `\n    Defined on the block: ${sp}` : ''}`
     })
     .join('\n')
   const links = w.links
@@ -150,142 +176,231 @@ ${skill.files.map((f) => `--- Reference: ${f.name} ---\n${f.text.slice(0, per)}`
 /** Shared rule: the flowchart is the spec, so never quietly do something else. */
 const SPEC_RULE = `The flowchart is the specification. Where a block asks for something, do exactly that. If the sections or features available can't express a request exactly (for example a grouping, a column, an action or a layout they don't support), choose the closest option AND list it in "limits": what the block asked for, and what the app does instead. Never silently substitute.`
 
-export function designPrompt(project: Project, workflows: SpecWorkflow[], chatNotes: string[], analysis?: FlowAnalysis, skills = ''): string {
-  return `You are the developer building a working business application from a flowchart a business user drew. Read the whole flowchart carefully, decide what the application needs, and design it.
-
-Application: ${project.appName}
+const appHeader = (project: Project, chatNotes: string[]) => `Application: ${project.appName}
 Overall instructions from the user: ${project.appInstructions || '(none)'}
 ${chatNotes.length ? `\nThings the user said while designing (most recent last):\n${chatNotes.map((m) => `- ${m}`).join('\n')}\n` : ''}
-${(project.templates ?? []).length ? `Templates the user attached (Output blocks whose "template" field names one must reproduce its structure; use them to understand the procedures too):\n${(project.templates ?? []).map((t) => `----- ${t.name} -----\n${t.text.slice(0, 8000)}`).join('\n')}\n\n` : ''}${workflows.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}`).join('\n\n')}
+${(project.templates ?? []).length ? `Templates the user attached (Output blocks whose "template" field names one must reproduce its structure; use them to understand the procedures too):\n${(project.templates ?? []).map((t) => `----- ${t.name} -----\n${t.text.slice(0, 8000)}`).join('\n')}\n\n` : ''}`
+
+const analysisText = (analysis: FlowAnalysis | undefined, workflows: SpecWorkflow[], max = 40000) =>
+  analysis ? `Your own analysis of this flowchart (it is authoritative about what each block must do):\n${JSON.stringify({ workflows: analysis.workflows.filter((a) => workflows.some((w) => w.id === a.id)) }, null, 1).slice(0, max)}\n\n` : ''
+
+/* ------------------------- 2. draft the specs ------------------------- */
+
+/** The spec parts a block still needs before the app can be built from it. */
+export function missingParts(b: SpecBlock): SpecPart[] {
+  const s = b.spec ?? {}
+  if (b.type === 'process' && !s.produces) return ['produces']
+  if (b.type === 'decision' && !s.rule) return ['rule']
+  if (b.type === 'ui' && !s.page) return ['page']
+  if ((b.type === 'document' || b.type === 'connector') && !s.arrives) return ['arrives']
+  return []
+}
+
+export interface SpecDraft {
+  /** Changes to put on the flowchart: specs on existing blocks, and any new pages */
+  actions: AIAction[]
+  /** One plain line per block Claude filled in */
+  proposed: { blockId: string; name: string; parts: SpecPart[] }[]
+}
+
+const PART_WORDS: Record<SpecPart, string> = { produces: 'what it produces', rule: 'its rule', page: 'its layout and actions', arrives: 'how often it comes in' }
+
+/**
+ * Pass 2: Claude writes the details the app is built from onto the blocks that don't
+ * define them yet: what each Process step produces, each Decision's rule, each page's
+ * layout and actions, and how often documents arrive. Blocks that already define them
+ * are kept exactly. The result is a set of flowchart changes the user can see and edit.
+ */
+export async function draftSpecs(ai: AIProvider, project: Project, spec: AppSpec, chatNotes: string[], onlyIds?: Set<string>, analysis?: FlowAnalysis, skills = ''): Promise<SpecDraft> {
+  if (!ai.json) return { actions: [], proposed: [] }
+  const targets = spec.workflows.filter((w) => !onlyIds || onlyIds.has(w.id))
+  const missing = targets.flatMap((w) => w.steps.map((b) => ({ w, b, parts: missingParts(b) })).filter((x) => x.parts.length))
+  const needsPage = targets.filter((w) => w.processes.length && !w.steps.some((s) => s.type === 'ui'))
+  if (!missing.length && !needsPage.length) return { actions: [], proposed: [] }
+  const prompt = `You are the developer turning a business user's flowchart into a working application. The flowchart is the specification: the app is built exactly from what its blocks define. Some blocks don't yet define the details the app needs. Write those details for them, so the user can see them on the flowchart and change them before or after the build. Keep everything already defined on a block exactly as it is.
+
+${appHeader(project, chatNotes)}${targets.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}`).join('\n\n')}
 ${skills ? `\n${skills}` : ''}
-${analysis ? `Your own analysis of this flowchart from the previous step (build on it; it is authoritative about what each block must do):\n${JSON.stringify({ workflows: analysis.workflows.filter((a) => workflows.some((w) => w.id === a.id)) }, null, 1).slice(0, 40000)}\n\nQuestions were already resolved before this step (see "Decisions made before building" in the instructions, if any), so return "questions": [] and follow your analysis's assumptions.\n\n` : ''}You decide the pages. The user's UI / Page blocks are requirements, not a fixed list: every UI block must be fulfilled by some page (list its id in "fromBlocks"), but you may add pages the process needs (for example a summary, a reconciliation, a missing-documents checklist or a sign-off page), merge small ones, or split big ones. Keep it lean: usually 2 to 5 pages per workflow. Each page is composed from the sections below; choose sections whose structure fits this subject (a cash reconciliation should look like a reconciliation, a contract comparison like a side-by-side comparison, data extraction like editable records), follow any design instructions in the UI blocks and app instructions, and arrange them with widths. Exactly one page per workflow contains the "upload" section, and it should be the first page.
+${analysisText(analysis, targets, 30000)}Details to write (only these):
+${missing.map(({ b, parts }) => `- [${b.type}] id=${b.id} "${b.name}": ${parts.map((x) => PART_WORDS[x]).join(', ')}`).join('\n') || '- (none)'}
+${needsPage.length ? `\nThese workflows have Process steps but no UI / Page block, so their results have nowhere to be seen: ${needsPage.map((w) => `"${w.name}" (id ${w.id})`).join(', ')}. Add one page for each under "newPages".\n` : ''}
+How to write each detail:
+
+Process "produces" (what one run of the step gives the app):
+- "noun" and "nounPlural": what one result is called, in the user's words ("breach"/"breaches", "ticket"/"tickets").
+- "fields": 2 to 7 pieces of information each result carries in a table or form, beyond its title, explanation, category and source, which every result already has. Each: "key" (short camelCase), "label", "type" ("text" | "number" | "money" | "percent" | "date"), and "total": true only for money or number fields where adding them up across results means something (amounts, hours); never for scores, ratings, ranks, ages, years or ids.
+- "categories": every kind of result the step can report, in the user's terms, covering every rule and exception in its skill. Each: "name"; "meaning" ("problem": an error, breach or rejection; "attention": needs a person to look, but isn't wrong; "good": passed or ready; "info": reported for information); "decide": true when a person decides each result in this category on a page, false when it is only reported (things that checked out, notes); and "expect": when the category already amounts to one of the page's actions (for example the category "Decline" and the action "Reject"), that action's label exactly; leave it out otherwise.
+- "figures": single values the step reports for the whole run that a page, decision or output uses (a balance, a total from a document, a test outcome). Each: "key" (camelCase), "label", "type". Empty when there are none.
+- "currency": the currency symbol when there are money fields or figures ("$" when the documents don't say).
+
+Decision "rule" (how the app chooses the path):
+- When the decision depends only on how many results fall in some categories ("if any claim breaks a rule, send it for review"): "mode": "count", "categories" (exact names from "produces"; never categories for things that checked out), "op" (">" | ">=" | "=" | "<" | "<="), "value" (a number), "then" (the label of the path taken when the count condition is true) and "else" (the other path's label), both exactly as the connections are labelled.
+- Otherwise (judgment, comparing amounts, reading documents, a skill attached): "mode": "judge", with "then" and "else" still the two path labels; Claude decides when the app runs, from the block's instructions.
+
+UI / Page "page" (what people see and do):
+- "intro": one or two sentences shown at the top of the page for the people using the app.
+- "actions": what a person can do to each result on this page, taken from the block's own words ("approve or reject" → Approve and Reject). Each: "label" (the button), "done" (what the result shows afterwards, e.g. "Escalated"), "tone" ("positive": lets it go ahead, "negative": stops it, "neutral": neither). An empty list when the page only shows results. Every label on a connection leaving this block must be one of its actions, exactly. A comment can always be added; don't make it an action.
+- "layout": the sections, in order, laid out in a 12-column grid with widths. Use the field keys and category names from "produces". The app adds its own page where the documents are uploaded and the run starts; put "upload" in a layout only when this block is itself where files are added.
 
 ${SECTION_CATALOG}
 
-${SPEC_RULE}
+Document / connector "arrives": "once" (a one-off set of documents) or "regularly" (new files every period, such as monthly statements or daily tickets; the app then keeps each run).
 
-Also design:
-- "understanding": 3 to 6 short plain-language bullets: what comes in, what each Process step checks or produces (in the user's terms), how each Decision is evaluated and where its paths go, what each Output contains, and how the pages you chose serve the user.
-- "questions": only for decisions that would materially change how the app works and that the flowchart and instructions don't settle (0 to 4; usually 0 to 2). For anything minor, make a sensible choice yourself and say so in "understanding" instead of asking. Each question offers 2 to 4 short concrete answers and marks the one you recommend. Questions already answered under "Decisions made before building" in the overall instructions are settled: follow those answers and never ask them again. Even when you ask questions, still design the whole app using your recommended answers.
-- Results ("items") must be exactly what the Process steps say to check, find, extract, compare or calculate, in the user's terminology. 6 to 9 realistic, clearly fictional, internally consistent sample results with a mix of severities and categories.
-- 3 to 6 table "columns" with short camelCase keys; amounts in their own column with "align":"right". Give each column a "format" (money for currency amounts, number for counts, durations and scores, percent, or text) and "total": true only when adding the column up across rows means something (amounts, minutes, hours), false for scores, ratings, ranks, ages and years. Section "columns"/"fields"/"leftColumn"/"rightColumn"/"measure.column" must use these keys.
-- "sampleFigures": a value for every figure key your sections use, consistent with the sample results.
-- "theme" for the whole app: "accent" (a hex colour that suits the subject and any design instructions) and "nav" ("sidebar" or "top").
-- "actionLabels": the words for the reviewer's two decisions on a result, taken from the UI blocks (e.g. "actions: Approve, reject" → {"approve":"Approve","approved":"Approved","reject":"Reject","rejected":"Rejected"}; for false alarms that are set aside, "Dismiss"/"Dismissed" may fit). Default Approve / Reject.
-- "itemNounPlural": the plural of "itemNoun".
-- "categoryTones": for each category, what it means to the reviewer: "problem" (an error, breach or rejection), "attention" (needs a person to look or discuss, but isn't wrong), "good" (passed, accepted, ready) or "neutral". The app colours results by it.
-- "categoryVerdicts": for categories whose result already amounts to one of the reviewer's decisions, which one, e.g. {"Accept": "approve", "Decline": "reject"}. Leave out categories that need a person to decide. When the reviewer decides the other way, the app shows it as an override.
-- "limits": see the rule above (empty when everything the flowchart asks for is done exactly).
-- "decisionRules": for each Decision block whose condition depends ONLY on how many results the earlier steps found (e.g. "if any claim breaks a rule, send it for review"), a rule the app can apply itself without asking Claude: "categories" = the result categories that count (never categories for things that checked out or are allowed), optional "minSeverity", a comparison ("op" and "value", e.g. ">" 0), and the path labels to take when it's true ("then") and false ("else"), exactly as labelled on the flowchart. Leave out any decision that needs judgment (materiality, comparing amounts, reading documents, a skill attached to it).
+${SPEC_RULE.replace(' AND list it in "limits": what the block asked for, and what the app does instead', '')}
 
 Reply with only one JSON object:
-{"theme": {"accent": string, "nav": "sidebar"|"top"}, "workflows": [{"id": string, "understanding": string[], "questions": [{"question": string, "options": string[], "recommended": number (index of the option you recommend)}], "itemNoun": string (singular), "itemNounPlural": string, "categoryTones": {string: "problem"|"attention"|"good"|"neutral"}, "categoryVerdicts": {string: "approve"|"reject"}, "actionLabels": {"approve": string, "approved": string, "reject": string, "rejected": string}, "limits": string[], "decisionRules": [{"block": string (decision block id), "categories": string[], "minSeverity"?: "low"|"medium"|"high", "op": ">"|">="|"="|"<"|"<=", "value": number, "then": string, "else": string}], "accept": string (file types accepted), "sampleFiles": string[], "categories": string[], "columns": [{"key": string, "label": string, "align"?: "right", "format": "money"|"number"|"percent"|"text", "total": boolean}], "summary": string, "sampleFigures": {string: string}, "pages": [{"id": string (short slug), "name": string, "purpose": string (why this page exists, one sentence), "intro": string (one or two sentences shown to the end user), "fromBlocks": string[] (ids of UI blocks it fulfils), "sections": [Section]}], "items": [${ITEM_SHAPE}]}]}`
+{"blocks": [{"id": string (block id), "produces"?: {"noun": string, "nounPlural": string, "currency"?: string, "fields": [{"key": string, "label": string, "type": string, "total"?: boolean}], "categories": [{"name": string, "meaning": string, "decide": boolean, "expect"?: string}], "figures": [{"key": string, "label": string, "type": string}]}, "rule"?: {"mode": "count"|"judge", "categories": string[], "op": string, "value": number, "then": string, "else": string}, "page"?: {"intro": string, "actions": [{"label": string, "done": string, "tone": string}], "layout": [Section]}, "arrives"?: "once"|"regularly"}], "newPages": [{"ref": string (e.g. "page1"), "workflow": string (workflow id), "name": string, "instructions": string (one sentence in the user's voice), "after": string (id of the block it follows), "page": {"intro": string, "actions": [...], "layout": [Section]}}]}`
+  const res = await ai.json<{ blocks?: unknown; newPages?: unknown }>(prompt, { depth: 'deep' })
+  const actions: AIAction[] = []
+  const proposed: SpecDraft['proposed'] = []
+  const byId = new Map(targets.flatMap((w) => w.steps.map((b) => [b.id, b] as const)))
+  for (const raw of Array.isArray(res?.blocks) ? res.blocks : []) {
+    if (!raw || typeof raw !== 'object') continue
+    const b = byId.get(str((raw as { id?: unknown }).id))
+    if (!b) continue
+    const want = missingParts(b)
+    if (!want.length) continue
+    const draft = cleanBlockSpec(b.type, raw)
+    const added = want.filter((p) => draft?.[p] !== undefined)
+    if (!draft || !added.length) continue
+    const next: BlockSpec = { ...(b.spec ?? {}), ...Object.fromEntries(added.map((p) => [p, draft[p]])), proposed: [...new Set([...(b.spec?.proposed ?? []), ...added])] }
+    actions.push({ kind: 'updateBlock', id: b.id, changes: { spec: next } })
+    proposed.push({ blockId: b.id, name: b.name, parts: added })
+  }
+  for (const raw of Array.isArray(res?.newPages) ? res.newPages : []) {
+    if (!raw || typeof raw !== 'object') continue
+    const o = raw as Record<string, unknown>
+    const after = byId.get(str(o.after))
+    const sp = cleanBlockSpec('ui', { page: o.page })
+    if (!after || !sp?.page || !str(o.name)) continue
+    const ref = `page_${actions.length}`
+    actions.push({ kind: 'addBlock', ref, block: { type: 'ui', name: str(o.name).slice(0, 60), instructions: str(o.instructions), spec: { ...sp, proposed: ['page'] } }, near: after.id })
+    actions.push({ kind: 'connect', source: after.id, target: ref })
+    proposed.push({ blockId: ref, name: str(o.name), parts: ['page'] })
+  }
+  return { actions, proposed }
+}
+
+/**
+ * Apps built before blocks carried specs: writes what Claude designed then onto the
+ * blocks, so upgrading keeps it (and the user sees it) instead of starting again.
+ */
+export function specsFromDesign(w: SpecWorkflow): AIAction[] {
+  const d = w.design
+  if (!d || hasSpecs(w)) return []
+  const actions: AIAction[] = []
+  const words = wordsFor(w)
+  const two: PageAction[] = [
+    { label: words.approve, done: words.approved, tone: 'positive' },
+    { label: words.reject, done: words.rejected, tone: 'negative' },
+  ]
+  const tones = d.categoryTones ?? {}
+  const proc = w.processes[w.processes.length - 1]
+  if (proc)
+    actions.push({
+      kind: 'updateBlock',
+      id: proc.id,
+      changes: {
+        spec: {
+          proposed: ['produces'],
+          produces: {
+            noun: d.itemNoun,
+            nounPlural: d.itemNounPlural,
+            fields: d.columns.filter((c) => !['title', 'location', 'category', 'detail'].includes(c.key)).map((c) => ({ key: c.key, label: c.label, type: c.format === 'money' || c.format === 'number' || c.format === 'percent' ? c.format : 'text', total: c.total || undefined })),
+            categories: d.categories.map((c) => {
+              const t = tones[c]
+              const v = d.categoryVerdicts?.[c]
+              return { name: c, meaning: t === 'neutral' ? 'info' : t ?? 'attention', decide: t !== 'neutral', expect: v === 'approve' ? words.approve : v === 'reject' ? words.reject : undefined }
+            }),
+            figures: [...figureLabelsOf(w)].map(([key, label]) => ({ key, label: label.replace(/^Checklist item "(.*)" — .*$/, '$1'), type: 'text' as const })),
+          },
+        },
+      },
+    })
+  for (const r of d.decisionRules ?? []) actions.push({ kind: 'updateBlock', id: r.block, changes: { spec: { proposed: ['rule'], rule: { mode: 'count', categories: r.categories, op: r.op, value: r.value, then: r.then, else: r.else } } } })
+  const uis = w.steps.filter((s) => s.type === 'ui')
+  let last = uis[uis.length - 1] ?? proc
+  for (const pg of d.pages) {
+    const layout = pg.sections.filter((s) => s.type !== 'upload' || pg.fromBlocks.length)
+    if (!layout.length) continue
+    const host = uis.find((u) => pg.fromBlocks.includes(u.id) && !actions.some((a) => a.kind === 'updateBlock' && a.id === u.id))
+    const page = { intro: pg.intro || undefined, layout, actions: layout.some((s) => s.type === 'findings' || s.type === 'table' || s.type === 'records') ? two : [] }
+    if (host) actions.push({ kind: 'updateBlock', id: host.id, changes: { spec: { proposed: ['page'], page } } })
+    else if (last) {
+      const ref = `up_${actions.length}`
+      actions.push({ kind: 'addBlock', ref, block: { type: 'ui', name: pg.name, instructions: pg.purpose || pg.intro, spec: { proposed: ['page'], page } }, near: last.id })
+      actions.push({ kind: 'connect', source: last.id, target: ref })
+      last = { ...last, id: ref }
+    }
+  }
+  return actions
+}
+
+/* ------------------------- 3. design the content ------------------------- */
+
+export function designPrompt(project: Project, workflows: SpecWorkflow[], chatNotes: string[], analysis?: FlowAnalysis, skills = ''): string {
+  return `You are the developer building a working business application from a flowchart a business user drew. The structure of the app is already defined on the blocks ("Defined on the block": what each step produces, each decision's rule, each page's layout and actions). Don't change it. Write the content that goes with it.
+
+${appHeader(project, chatNotes)}${workflows.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}\nPages (ids for "intros"): ${w.pages.map((p) => `${p.id.replace(`${w.id}:`, '')} = "${p.name}"${p.intro ? ' (has an intro)' : ''}`).join('; ')}`).join('\n\n')}
+${skills ? `\n${skills}` : ''}
+${analysisText(analysis, workflows)}Write for each workflow:
+- "understanding": 3 to 6 short plain-language bullets: what comes in, what each Process step checks or produces (in the user's terms), how each Decision is evaluated and where its paths go, what each Output contains, and what people do on each page.
+- "items": 6 to 9 realistic, clearly fictional, internally consistent sample results, exactly what the Process steps produce, in the user's terminology: a mix of categories (only the categories defined on the blocks) and severities, with "cols" holding a value for every field key defined on the blocks.
+- "sampleFigures": a value for every figure defined on the blocks, consistent with the sample results.
+- "intros": for each page without an intro, one or two sentences shown at the top of it for the people using the app (keyed by page id).
+- "summary": one sentence summing up the sample results.
+- "accept": the file types the documents come in; "sampleFiles": realistic file names.
+- "limits": things the blocks ask for that the app as defined can't do exactly, and what it does instead (empty when everything is done exactly).
+And "theme" for the whole app: "accent" (a hex colour that suits the subject and any design instructions) and "nav" ("sidebar" or "top").
+
+Reply with only one JSON object:
+{"theme": {"accent": string, "nav": "sidebar"|"top"}, "workflows": [{"id": string, "understanding": string[], "summary": string, "accept": string, "sampleFiles": string[], "limits": string[], "intros": {string: string}, "sampleFigures": {string: string}, "items": [${ITEM_SHAPE}]}]}`
 }
 
 export const str = (v: unknown, d = '') => (typeof v === 'string' ? v : d)
 export const strList = (v: unknown, max: number) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).slice(0, max) : []) as string[]
 
-function cleanDesign(raw: Record<string, unknown> | undefined, w: SpecWorkflow): WorkflowDesign | undefined {
+/** The design of a workflow: its structure from the blocks' specs, and Claude's content. */
+function cleanDesign(raw: Record<string, unknown> | undefined, w: SpecWorkflow): { design: WorkflowDesign; intros: Record<string, string> } | undefined {
   if (!raw || !Array.isArray(raw.items) || !raw.items.length) return undefined
-  const columns = (Array.isArray(raw.columns) ? raw.columns : [])
-    .filter((c): c is { key: string; label: string; align?: string; format?: string; total?: unknown } => !!c && typeof c.key === 'string' && typeof c.label === 'string')
-    .slice(0, 6)
-    .map((c) => ({
-      key: c.key,
-      label: c.label,
-      align: c.align === 'right' ? ('right' as const) : undefined,
-      format: (['money', 'number', 'percent', 'text'] as const).find((f) => f === c.format),
-      total: typeof c.total === 'boolean' ? c.total : undefined,
-    }))
-  const pages: PlannedPage[] = (Array.isArray(raw.pages) ? raw.pages : [])
-    .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object' && !!str((p as { name?: unknown }).name))
-    .slice(0, 8)
-    .map((p, i) => ({
-      id: `${w.id}:${(str(p.id) || `page${i + 1}`).replace(/[^\w-]/g, '').slice(0, 40) || `page${i + 1}`}`,
-      name: str(p.name),
-      purpose: str(p.purpose),
-      intro: str(p.intro),
-      fromBlocks: strList(p.fromBlocks, 10),
-      sections: (Array.isArray(p.sections) ? p.sections : []).map(cleanSection).filter((x): x is Section => !!x).slice(0, 12),
-    }))
-    .filter((p) => p.sections.length)
+  const st = structureOf(w)
+  const columns: Column[] = st.columns.length ? st.columns : [{ key: 'location', label: 'Source' }]
   const sampleFigures: Record<string, string> = {}
   if (raw.sampleFigures && typeof raw.sampleFigures === 'object')
     for (const [k, v] of Object.entries(raw.sampleFigures as Record<string, unknown>)) if (v !== null && v !== undefined) sampleFigures[k] = String(v)
+  const intros: Record<string, string> = {}
+  if (raw.intros && typeof raw.intros === 'object')
+    for (const [k, v] of Object.entries(raw.intros as Record<string, unknown>)) if (typeof v === 'string' && v.trim()) intros[k.startsWith(`${w.id}:`) ? k : `${w.id}:${k}`] = v.trim()
+  const known = new Set(st.categories.map((c) => c.toLowerCase()))
+  const items = cleanItems(raw.items, columns.map((c) => c.key)).filter((i) => !known.size || known.has(i.category.toLowerCase()))
   return {
-    understanding: strList(raw.understanding, 8),
-    questions: (Array.isArray(raw.questions) ? raw.questions : [])
-      .map((q): DesignQuestion | null => {
-        if (typeof q === 'string') return q.trim() ? { question: q, options: [] } : null
-        if (!q || typeof q !== 'object') return null
-        const o = q as Record<string, unknown>
-        const options = strList(o.options, 4)
-        const rec = typeof o.recommended === 'number' && o.recommended >= 0 && o.recommended < options.length ? o.recommended : undefined
-        return str(o.question) ? { question: str(o.question), options, recommended: rec } : null
-      })
-      .filter((q): q is DesignQuestion => !!q)
-      .slice(0, 4),
-    itemNoun: str(raw.itemNoun) || 'result',
-    accept: str(raw.accept) || 'common document formats',
-    sampleFiles: strList(raw.sampleFiles, 4),
-    categories: strList(raw.categories, 8),
-    columns: columns.length ? columns : [{ key: 'title', label: 'Result' }, { key: 'location', label: 'Source' }, { key: 'category', label: 'Type' }],
-    items: cleanItems(raw.items, columns.map((c) => c.key)),
-    pages,
-    sampleFigures,
-    summary: str(raw.summary) || undefined,
-    itemNounPlural: str(raw.itemNounPlural) || undefined,
-    categoryTones: cleanTones(raw.categoryTones),
-    categoryVerdicts: cleanVerdicts(raw.categoryVerdicts),
-    actionLabels: cleanLabels(raw.actionLabels),
-    limits: strList(raw.limits, 8),
-    decisionRules: cleanRules(raw.decisionRules, w),
-    version: DESIGN_VERSION,
+    intros,
+    design: {
+      understanding: strList(raw.understanding, 8),
+      questions: [],
+      itemNoun: st.itemNoun,
+      itemNounPlural: st.itemNounPlural,
+      accept: str(raw.accept) || 'common document formats',
+      sampleFiles: strList(raw.sampleFiles, 4),
+      categories: st.categories,
+      columns,
+      items,
+      pages: st.pages.map((p) => ({ ...p, intro: p.intro || intros[p.id] || '' })),
+      sampleFigures,
+      summary: str(raw.summary) || undefined,
+      categoryTones: st.categoryTones,
+      categorySpecs: st.categorySpecs,
+      figureSpecs: st.figureSpecs,
+      currency: st.currency,
+      limits: strList(raw.limits, 8),
+      decisionRules: st.decisionRules,
+      checks: checkWorkflow(w),
+      version: DESIGN_VERSION,
+    },
   }
 }
 
 export type CategoryTone = 'problem' | 'attention' | 'good' | 'neutral'
-const TONES: CategoryTone[] = ['problem', 'attention', 'good', 'neutral']
-
-function cleanTones(v: unknown): Record<string, CategoryTone> | undefined {
-  if (!v || typeof v !== 'object') return undefined
-  const out = Object.fromEntries(Object.entries(v as Record<string, unknown>).filter((e): e is [string, CategoryTone] => TONES.includes(e[1] as CategoryTone)))
-  return Object.keys(out).length ? out : undefined
-}
-
-function cleanVerdicts(v: unknown): Record<string, 'approve' | 'reject'> | undefined {
-  if (!v || typeof v !== 'object') return undefined
-  const out = Object.fromEntries(Object.entries(v as Record<string, unknown>).filter((e): e is [string, 'approve' | 'reject'] => e[1] === 'approve' || e[1] === 'reject'))
-  return Object.keys(out).length ? out : undefined
-}
-
-function cleanRules(v: unknown, w: SpecWorkflow): DecisionRule[] {
-  return (Array.isArray(v) ? v : [])
-    .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
-    .map((r): DecisionRule | null => {
-      const d = w.decisions.find((x) => x.block.id === str(r.block))
-      const labels = d?.paths.map((p) => p.label.toLowerCase()) ?? []
-      const op = ['>', '>=', '=', '<', '<='].includes(str(r.op)) ? (str(r.op) as DecisionRule['op']) : null
-      const value = typeof r.value === 'number' ? r.value : Number(r.value)
-      const categories = strList(r.categories, 20)
-      const sev = str(r.minSeverity)
-      // only rules the app can apply exactly: a real decision, both its paths, a comparison and the categories that count
-      if (!d || !op || !Number.isFinite(value) || !categories.length || !labels.includes(str(r.then).toLowerCase()) || !labels.includes(str(r.else).toLowerCase())) return null
-      return { block: d.block.id, categories, minSeverity: sev === 'low' || sev === 'medium' || sev === 'high' ? sev : undefined, op, value, then: str(r.then), else: str(r.else) }
-    })
-    .filter((r): r is DecisionRule => !!r)
-}
-
-function cleanLabels(v: unknown): ActionLabels | undefined {
-  if (!v || typeof v !== 'object') return undefined
-  const o = v as Record<string, unknown>
-  const w = (x: unknown) => str(x).trim().slice(0, 24)
-  const approve = w(o.approve)
-  const reject = w(o.reject)
-  if (!approve || !reject) return undefined
-  const past = (x: string) => (/e$/i.test(x) ? `${x}d` : `${x}ed`)
-  return { approve, reject, approved: w(o.approved) || past(approve), rejected: w(o.rejected) || past(reject) }
-}
 
 export function cleanItems(raw: unknown, colKeys: string[]): DesignItem[] {
   if (!Array.isArray(raw)) return []
@@ -308,41 +423,14 @@ export function cleanItems(raw: unknown, colKeys: string[]): DesignItem[] {
     })
 }
 
-/**
- * Replaces the workflow's pages with Claude's page plan, making sure the workflow
- * can always start (an upload page) and that every UI block is fulfilled.
- */
-function applyPlan(w: SpecWorkflow, d: WorkflowDesign): SpecWorkflow {
-  if (!d.pages.length) return { ...w, design: d }
-  const pages: SpecPage[] = d.pages.map((p) => ({
-    id: p.id,
-    name: p.name,
-    kind: 'composed',
-    description: p.intro || p.purpose,
-    intro: p.intro || undefined,
-    purpose: p.purpose,
-    fromBlockIds: p.fromBlocks,
-    sections: p.sections,
-    synthesized: false,
-    workflowId: w.id,
-  }))
-  if (!pages.some((p) => p.sections?.some((s) => s.type === 'upload')) && (w.inputs.length || w.pullConnectors.length)) {
-    pages.unshift({ id: `${w.id}:start`, name: w.inputs[0]?.name ?? 'Add files', kind: 'composed', description: w.inputs[0]?.instructions ?? '', sections: [{ type: 'upload' }], synthesized: true, workflowId: w.id, fromBlockIds: [] })
-  }
-  for (const ui of w.steps.filter((s) => s.type === 'ui')) {
-    if (!pages.some((p) => p.fromBlockIds?.includes(ui.id)))
-      pages.push({ id: `${w.id}:${ui.id}`, name: ui.name, kind: 'composed', description: ui.instructions, sections: [{ type: 'findings' }], synthesized: true, workflowId: w.id, fromBlockIds: [ui.id] })
-  }
-  return { ...w, design: d, pages }
+/** The workflow's pages, straight from its UI blocks (plus the start page for its documents). */
+export function withPages(w: SpecWorkflow, intros: Record<string, string> = {}): SpecWorkflow {
+  return { ...w, pages: pagesOf(w, structureOf(w), intros) }
 }
 
-/**
- * Asks Claude to design the given workflows (all of them, or only `onlyIds` on an
- * incremental update) and returns the spec with designs attached.
- */
-type DesignResponse = { workflows?: Record<string, unknown>[]; theme?: { accent?: unknown; nav?: unknown }; fixes?: unknown }
+type DesignResponse = { workflows?: Record<string, unknown>[]; theme?: { accent?: unknown; nav?: unknown } }
 
-/** Turns Claude's design JSON into the spec: validated designs, page plans and theme. */
+/** Turns Claude's content JSON into the spec: structure from the blocks, content from Claude, and the theme. */
 function applyDesignResponse(spec: AppSpec, res: DesignResponse, onlyIds?: Set<string>): AppSpec {
   const targets = spec.workflows.filter((w) => !onlyIds || onlyIds.has(w.id))
   const list = Array.isArray(res?.workflows) ? res.workflows : []
@@ -350,10 +438,10 @@ function applyDesignResponse(spec: AppSpec, res: DesignResponse, onlyIds?: Set<s
   const workflows = spec.workflows.map((w) => {
     if (onlyIds && !onlyIds.has(w.id)) return w
     const raw = list.find((d) => d?.id === w.id) ?? (targets.length === 1 ? list[0] : list[targets.indexOf(w)])
-    const design = cleanDesign(raw, w)
-    if (!design) return w
+    const out = cleanDesign(raw, w)
+    if (!out) return w
     designed++
-    return applyPlan(w, design)
+    return { ...withPages(w, out.intros), design: out.design }
   })
   if (!designed) throw new Error('Claude’s design came back empty')
   const accent = typeof res?.theme?.accent === 'string' && /^#[0-9a-f]{6}$/i.test(res.theme.accent) ? res.theme.accent : undefined
@@ -362,15 +450,21 @@ function applyDesignResponse(spec: AppSpec, res: DesignResponse, onlyIds?: Set<s
 }
 
 /**
- * Asks Claude to design the given workflows (all of them, or only `onlyIds` on an
- * incremental update) and returns the spec with designs attached.
+ * Pass 3: with the structure defined on the blocks, Claude writes the content: its
+ * understanding, sample results and figures, page intros and the theme.
  */
 export async function designApp(ai: AIProvider, project: Project, spec: AppSpec, chatNotes: string[], onlyIds?: Set<string>, analysis?: FlowAnalysis, skills = ''): Promise<AppSpec> {
   if (!ai.json) return spec
-  const targets = spec.workflows.filter((w) => !onlyIds || onlyIds.has(w.id))
+  const targets = spec.workflows.filter((w) => !onlyIds || onlyIds.has(w.id)).map((w) => withPages(w))
   if (!targets.length) return spec
   const res = await ai.json<DesignResponse>(designPrompt(project, targets, chatNotes, analysis, skills), { depth: 'deep' })
-  return applyDesignResponse(spec, res, onlyIds)
+  const staged = { ...spec, workflows: spec.workflows.map((w) => targets.find((t) => t.id === w.id) ?? w) }
+  return applyDesignResponse(staged, res, onlyIds)
+}
+
+/** Blocks in the project that carry proposals Claude made and the user hasn't confirmed. */
+export function proposedBlocks(project: Project) {
+  return project.nodes.filter(isBlock).filter((n) => n.data.spec?.proposed?.length)
 }
 
 /* ---------------------------- 1. understand ---------------------------- */
@@ -429,7 +523,7 @@ Reply with only one JSON object:
   // single-workflow answers may come back without the id
   if (targets.length === 1 && workflows.length === 1) workflows[0].id = targets[0].id
   if (!workflows.length) throw new Error('Claude’s analysis came back empty')
-  return { workflows, questions: cleanDesign({ items: [{ title: 'x' }], questions: res?.questions } as Record<string, unknown>, targets[0])?.questions ?? [] }
+  return { workflows, questions: cleanQuestionList(res?.questions, []) }
 }
 
 /**
@@ -520,53 +614,11 @@ function cleanQuestionList(raw: unknown, answered: { question: string }[]): Desi
     .slice(0, 3)
 }
 
-/* ----------------------------- 3. review ----------------------------- */
+/* ----------------------------- 4. check ----------------------------- */
 
-/** Pass 3: Claude checks its own design against the flowchart and its analysis, and returns a corrected design. */
-export async function reviewDesign(ai: AIProvider, project: Project, spec: AppSpec, analysis: FlowAnalysis | undefined, onlyIds?: Set<string>, skills = ''): Promise<{ spec: AppSpec; fixes: string[] }> {
-  if (!ai.json) return { spec, fixes: [] }
-  const targets = spec.workflows.filter((w) => (!onlyIds || onlyIds.has(w.id)) && w.design)
-  if (!targets.length) return { spec, fixes: [] }
-  const current = {
-    theme: spec.theme,
-    workflows: targets.map((w) => ({
-      id: w.id,
-      ...w.design,
-      pages: w.design!.pages.map((p) => ({ ...p, id: p.id.replace(`${w.id}:`, '') })),
-    })),
-  }
-  const prompt = `You designed the application below from a flowchart. Now review your design critically, as a demanding reviewer would, and fix every problem you find.
-
-Application: ${project.appName}
-Overall instructions from the user: ${project.appInstructions || '(none)'}
-
-${targets.map((w) => `=== Workflow id "${w.id}": "${w.name}" ===\n${workflowBrief(w)}`).join('\n\n')}
-${skills ? `\n${skills}` : ''}${analysis ? `\nYour analysis of the flowchart:\n${JSON.stringify({ workflows: analysis.workflows.filter((a) => targets.some((w) => w.id === a.id)) }, null, 1).slice(0, 30000)}\n` : ''}
-Your design:
-${JSON.stringify(current, null, 1).slice(0, 80000)}
-
-${SECTION_CATALOG}
-
-${SPEC_RULE}
-
-Check at least:
-- Every UI / Page block is fulfilled by a page ("fromBlocks"); exactly one page has the "upload" section; the page plan is lean and in a sensible order.
-- Every Process step's results are visible somewhere suitable; every Decision's outcome is shown; every Output is reachable (an "outputs" section) and matches its instructions (and its template, if it names one).
-- The page structure fits the subject (reconciliations look like reconciliations, comparisons side by side, extracted data as editable records), and follows the user's design instructions.
-- Every column key used by a section exists in "columns"; every figure used has a value in "sampleFigures"; categories used by sections exist in "categories".
-- Sample results are realistic, internally consistent, and their totals agree with the figures (e.g. a reconciliation's difference really is zero when it should be).
-- Results are exactly what the Process steps describe, in the user's terminology; categories cover every rule in the attached skills.
-- Every specific request in the UI and Output blocks (groupings, columns, actions and their wording, what a report includes) is met exactly; anything the sections can't do is listed in "limits".
-- Figures are labelled and formatted for what they are: counts as counts ("format":"number"), money as money.
-
-Reply with only one JSON object: the complete corrected design in exactly the same format as above (all workflows, all fields, including unchanged ones), plus "fixes": string[] listing each change you made in plain language (empty if the design was already right).`
-  const res = await ai.json<DesignResponse>(prompt, { depth: 'deep' })
-  const fixes = strList(res?.fixes, 12)
-  try {
-    return { spec: applyDesignResponse(spec, res, new Set(targets.map((w) => w.id))), fixes }
-  } catch {
-    return { spec, fixes: [] }
-  }
+/** Pass 4: checks every built workflow's specs against each other (no AI: the specs are exact). */
+export function checkDesigns(spec: AppSpec, onlyIds?: Set<string>): string[] {
+  return spec.workflows.filter((w) => !onlyIds || onlyIds.has(w.id)).flatMap((w) => w.design?.checks ?? checkWorkflow(w))
 }
 
 /** Named figures the app's pages display (balances, test outcomes…), with the labels they appear under. */
@@ -578,6 +630,7 @@ export function figureLabelsOf(wf: SpecWorkflow): Map<string, string> {
       if (sec.type === 'reconciliation') sec.lines.forEach((v) => v.source === 'figure' && v.figure && figureLabels.set(v.figure, `${sec.title}: ${v.label}`))
       if (sec.type === 'checklist') sec.entries.forEach((e) => e.figure && figureLabels.set(e.figure, `Checklist item "${e.label}" — reply "pass", "fail", "n/a" or a short note`))
     }
+  for (const f of wf.design?.figureSpecs ?? wf.processes.flatMap((p) => p.spec?.produces?.figures ?? [])) if (!figureLabels.has(f.key)) figureLabels.set(f.key, f.label)
   for (const k of figureKeys(wf.pages.flatMap((p) => p.sections ?? []))) if (!figureLabels.has(k)) figureLabels.set(k, k)
   return figureLabels
 }
@@ -604,8 +657,7 @@ Workflow "${wf.name}":
 ${workflowBrief(wf)}
 ${expected.length ? `\nDocuments this workflow expects:\n${expected.map((e) => `- ${e}`).join('\n')}` : ''}
 
-${d ? `Report results using these categories: ${d.categories.join(', ') || '(choose sensible ones)'}
-Table columns (keys for "cols"): ${d.columns.map((c) => `${c.key} = ${c.label}`).join(', ')}` : 'Choose sensible categories and include a few key fields in "cols".'}
+${d ? resultShapeText(wf) : 'Choose sensible categories and include a few key fields in "cols".'}
 
 Uploaded files:
 ${files
@@ -657,6 +709,7 @@ export async function generateOutputDoc(
   summary: string | undefined,
   skills: SkillVersion[] = [],
   stepSkills: { block: string; skill: SkillVersion }[] = [],
+  figures: Record<string, string> = {},
 ): Promise<OutputDoc> {
   if (!ai.json) throw new Error('No AI connected')
   const per = stepSkills.length ? Math.floor(20_000 / stepSkills.reduce((n, u) => n + 1 + u.skill.files.length, 0)) : 0
@@ -669,9 +722,12 @@ ${stepSkills.map(({ block, skill }) => `=== Step "${block}" follows "${skill.tit
   const tname = (output.fields.template ?? '').trim().toLowerCase()
   const template = tname ? app.templates?.find((t) => t.name.toLowerCase() === tname) ?? app.templates?.find((t) => t.name.toLowerCase().includes(tname) || tname.includes(t.name.toLowerCase().replace(/\.[^.]+$/, ''))) : undefined
   const words = wordsFor(wf)
-  const decision = (i: Item) => (i.status === 'approved' ? words.approved : i.status === 'dismissed' ? words.rejected : 'Not yet decided')
+  const routed = routedTo(wf, output.id, items)
+  items = routed.items
   const anyOverride = items.some((i) => overrideOf(wf, i))
-  const counts = { approved: items.filter((i) => i.status === 'approved').length, rejected: items.filter((i) => i.status === 'dismissed').length, open: items.filter((i) => i.status === 'open').length }
+  const counts = decisionTally(wf, items)
+  const figureLabels = figureLabelsOf(wf)
+  const figs = Object.entries(figures).filter(([, v]) => v !== '')
   const prompt = `Write the output document "${output.name}" for this business application.
 
 Application: ${app.appName}
@@ -682,8 +738,9 @@ ${workflowBrief(wf)}
 Output block to produce: "${output.name}" (format: ${output.fields.format || 'PDF'})
 Its instructions: ${output.instructions || '(none)'}${output.considerations ? `\nConsiderations: ${output.considerations}` : ''}${output.fields.notes ? `\nNotes: ${output.fields.notes}` : ''}
 
-Every result of the run${summary ? ` (${summary})` : ''}, each with the reviewer's decision and comment (${counts.approved} ${words.approved.toLowerCase()}, ${counts.rejected} ${words.rejected.toLowerCase()}, ${counts.open} not yet decided):
-${JSON.stringify(items.map((i) => ({ title: i.title, detail: i.detail, category: i.category, severity: i.severity, location: i.location, decision: decision(i), overrides: overrideOf(wf, i), comment: i.note || undefined, ...i.cols })), null, 1).slice(0, 60000)}
+${routed.via ? `This output receives only the ${words.many} a reviewer marked ${routed.via.map((v) => `"${v}"`).join(' or ')} (the connection into it is labelled that way): ${items.length} of them.\n` : ''}${figs.length ? `Figures the run reported (use them where the output needs them):\n${figs.map(([k, v]) => `- ${figureLabels.get(k) ?? k}: ${v}`).join('\n')}\n` : ''}
+${routed.via ? 'The results it receives' : 'Every result of the run'}${summary ? ` (${summary})` : ''}, each with the reviewer's decision and comment (${counts || 'none'}):
+${JSON.stringify(items.map((i) => ({ title: i.title, detail: i.detail, category: i.category, severity: i.severity, location: i.location, decision: decisionText(wf, i), overrides: overrideOf(wf, i), comment: i.note || undefined, ...i.cols })), null, 1).slice(0, 60000)}
 ${anyOverride ? `\nWhere a result has "overrides", the reviewer decided against the step's own verdict (its category). The decision is the outcome: list the result with the others that got that decision, and don't present the step's verdict or its reasons as the outcome. Say it was overridden, with the reviewer's comment.\n` : ''}
 Which results the document includes, and how it shows the decisions, is set by the output's instructions above: follow them exactly. Where they don't say, include every result with its decision and comment, and make the decisions clear.
 

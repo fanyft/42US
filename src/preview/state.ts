@@ -3,9 +3,25 @@ import type { OutputDoc, SampleKit } from '../build/design'
 import { createContext, useContext } from 'react'
 import type { AppSpec, SpecBlock, SpecPage, SpecWorkflow } from '../build/spec'
 import type { Item, ItemStatus } from '../build/sampleData'
+import type { PageAction } from '../lib/blockSpec'
+
+/** A finished run kept when the next one starts. */
+export interface RunRecord {
+  runAt: number
+  files: string[]
+  items: Item[]
+  summary?: string
+  figures?: Record<string, string>
+  decisionPath?: string
+  source?: 'files' | 'sample'
+}
 
 export interface WfState {
   files: string[]
+  /** The files the current results were produced from */
+  processed?: string[]
+  /** Earlier runs, newest first (at most 20) */
+  history?: RunRecord[]
   status: 'empty' | 'ready' | 'running' | 'done'
   items: Item[]
   generated: Record<string, number>
@@ -48,10 +64,14 @@ export interface AppCtx {
   go: (r: Route) => void
   addFiles: (wfId: string, files: (string | File)[]) => void
   removeFile: (wfId: string, name: string) => void
+  /** Keeps the current run under earlier runs and starts an empty one */
+  newRun: (wfId: string) => void
   run: (wfId: string) => void
   finishRun: (target: Route) => void
   setUi: (wfId: string, key: string, value: unknown) => void
   setItemStatus: (wfId: string, itemId: string, status: ItemStatus) => void
+  /** A person takes one of the page's actions on a result (null undoes it) */
+  decideItem: (wfId: string, itemId: string, action: PageAction | null) => void
   editItem: (wfId: string, itemId: string, patch: Partial<Item>) => void
   generate: (wf: SpecWorkflow, output: SpecBlock) => void
   downloadOutput: (wf: SpecWorkflow, output: SpecBlock) => void

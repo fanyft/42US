@@ -1,4 +1,5 @@
 import type { BlockType, Project } from '../types'
+import type { BlockSpec } from '../lib/blockSpec'
 
 export type Scope = 'block' | 'workflow' | 'app'
 
@@ -8,6 +9,8 @@ export interface NewBlockSpec {
   instructions: string
   considerations?: string
   fields?: Record<string, string>
+  /** Results, rule, page layout and actions (replaces the block's spec when updating) */
+  spec?: BlockSpec
 }
 
 export type AIAction =

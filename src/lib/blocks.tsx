@@ -58,7 +58,7 @@ export const BLOCKS: Record<BlockType, BlockDef> = {
     defaultName: 'New Process',
     fields: [
       { key: 'uses', label: 'Information it uses', placeholder: 'e.g. The uploaded statements and prior-year figures', rows: 2 },
-      { key: 'produces', label: 'What it produces', placeholder: 'e.g. A list of issues with page, amount and explanation', rows: 2 },
+      { key: 'produces', label: 'What it produces, in your words', placeholder: 'e.g. A list of issues with page, amount and explanation', rows: 2 },
       { key: 'notes', label: 'Notes', placeholder: 'Anything else to keep in mind', rows: 2 },
     ],
   },
@@ -106,7 +106,7 @@ export const BLOCKS: Record<BlockType, BlockDef> = {
     defaultName: 'New Page',
     fields: [
       { key: 'displays', label: 'Information shown', placeholder: 'e.g. Document name, status, number of issues', rows: 2 },
-      { key: 'actions', label: 'What users can do', placeholder: 'e.g. Approve, dismiss, add a comment', rows: 2 },
+      { key: 'actions', label: 'What users can do, in your words', placeholder: 'e.g. Approve, dismiss, add a comment', rows: 2 },
       { key: 'design', label: 'Design instructions', placeholder: 'e.g. Put the document on the left and findings on the right', rows: 2 },
     ],
   },

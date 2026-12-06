@@ -5,6 +5,7 @@ import { findTool, sentence } from '../ai/text'
 import type { ChatMessage } from '../ai/types'
 import type { AppTheme, SampleKit, WorkflowDesign } from './design'
 import type { Section } from './sections'
+import type { BlockSpec, PageAction } from '../lib/blockSpec'
 
 export type Domain = 'fs' | 'tb' | 'invoice' | 'contract' | 'bank' | 'generic'
 export type PageKind = 'upload' | 'review' | 'dashboard' | 'table' | 'generic' | 'composed'
@@ -16,6 +17,8 @@ export interface SpecBlock {
   instructions: string
   considerations: string
   fields: Record<string, string>
+  /** Results, rule, page layout and actions defined on the block */
+  spec?: BlockSpec
 }
 
 export interface SpecPage {
@@ -34,6 +37,8 @@ export interface SpecPage {
   fromBlockIds?: string[]
   /** Sections Claude composed the page from (kind 'composed') */
   sections?: Section[]
+  /** What people can do to each result here (from the UI block). Absent: the two default decisions; empty: read-only */
+  actions?: PageAction[]
 }
 
 export interface SpecDecision {
@@ -93,6 +98,7 @@ const toSpec = (id: string, d: BlockData): SpecBlock => ({
   instructions: d.instructions,
   considerations: d.considerations ?? '',
   fields: d.fields,
+  spec: d.spec,
 })
 
 export function detectDomain(text: string): Domain {
@@ -116,8 +122,11 @@ export function pageKind(b: SpecBlock): PageKind {
 
 const isPush = (b: SpecBlock) => /\b(send|email|push|post|share|deliver|notify|upload to|save to)\b/i.test(`${b.name} ${b.instructions}`)
 
+/** A block's spec without the "proposed" marks (confirming a proposal doesn't change the app). */
+const settledSpec = (s?: BlockSpec) => (s ? { ...s, proposed: undefined } : null)
+
 export function fingerprint(p: Project): string {
-  const blocks = p.nodes.filter(isBlock).map((n) => [n.id, n.data.name, n.data.instructions, n.data.considerations, n.data.fields])
+  const blocks = p.nodes.filter(isBlock).map((n) => [n.id, n.data.name, n.data.instructions, n.data.considerations, n.data.fields, settledSpec(n.data.spec)])
   return JSON.stringify([p.appName, p.appInstructions, blocks, p.edges.map((e) => [e.source, e.target, e.label]), p.nodes.filter((n) => !isBlock(n)).map((n) => n.data)])
 }
 
@@ -261,7 +270,7 @@ export interface SpecChange {
   workflowId?: string
 }
 
-const blockSig = (b: SpecBlock) => JSON.stringify([b.name, b.instructions, b.considerations, b.fields])
+const blockSig = (b: SpecBlock) => JSON.stringify([b.name, b.instructions, b.considerations, b.fields, settledSpec(b.spec)])
 
 /** Gives each new workflow the id of the previous workflow it shares the most blocks with, so its state carries over. */
 function alignWorkflows(prev: AppSpec, next: AppSpec) {

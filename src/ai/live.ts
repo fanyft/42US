@@ -1,3 +1,4 @@
+import { specText } from '../lib/blockSpec'
 import Anthropic from '@anthropic-ai/sdk'
 import type { Project } from '../types'
 import { isBlock, isHeading } from '../types'
@@ -116,6 +117,7 @@ export function serialize(project: Project, req?: Pick<AIRequest, 'scope' | 'sel
         instructions: n.data.instructions,
         considerations: n.data.considerations || undefined,
         fields: Object.fromEntries(Object.entries(n.data.fields).filter(([, v]) => v)),
+        spec: specText(n.data.type, n.data.spec) || undefined,
       })),
       connections: project.edges.map((e) => ({ source: e.source, target: e.target, label: e.label || undefined })),
       headings: project.nodes.filter(isHeading).map((h) => ({ id: h.id, text: h.data.text })),

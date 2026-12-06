@@ -28,7 +28,7 @@ import {
 import { describeChange, type AppSpec, type PageKind, type SpecBlock, type SpecChange, type SpecPage, type SpecWorkflow } from '../build/spec'
 import type { Item } from '../build/sampleData'
 import { readJSON, writeJSON } from '../state/projects'
-import { countOf, metaFor, generateItems, overrideOf, wordsFor } from '../build/sampleData'
+import { actionsFor, countOf, decide, decisionTally, decisionText, metaFor, generateItems as rawItems, overrideOf, routedTo, settle, wordsFor } from '../build/sampleData'
 import { buildFromDoc, buildOutput, download, sampleFileName, sampleInputToFile } from '../build/files'
 import { gradeAgainstKey, runSteps, type StepTrace } from '../build/steps'
 import { StepList } from './StepList'
@@ -95,6 +95,9 @@ type Modal =
   | { kind: 'browse'; wf: SpecWorkflow; connector: SpecBlock; picked: string[] }
   | { kind: 'send'; wf: SpecWorkflow; connector: SpecBlock }
 
+/** Sample results for a workflow, with those reported for information already settled. */
+const generateItems = (wf: SpecWorkflow): Item[] => settle(wf, rawItems(wf))
+
 const freshWf = (): WfState => ({ files: [], status: 'empty', items: [], generated: {}, sent: {} })
 
 /** Claude's sample files for a workflow (regenerated ones take precedence) and their file names. */
@@ -135,7 +138,7 @@ function reconcile(prev: Record<string, WfState>, spec: AppSpec, changes: SpecCh
       const byTitle = new Map(st.items.map((i) => [i.title, i]))
       const items = generateItems(wf).map((i) => {
         const old = byTitle.get(i.title)
-        return old ? { ...i, status: old.status, note: old.note } : i
+        return old ? { ...i, status: old.status, decision: old.decision, note: old.note } : i
       })
       st = { ...st, items, generated: {}, decisionPath: decisionPathFor(wf, items) }
     }
@@ -300,7 +303,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
             ? 'Claude isn’t connected in this view, so your files weren’t read.'
             : 'Your files need to be added again after the page reloads.'
         const decisionPath = decisionPathFor(wf, items)
-        patch(wfId, (s) => ({ ...s, items, figures: undefined, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `${why} Upload your own files and run again to have them analyzed.`, decisionPath, missing: undefined, trace: undefined }))
+        patch(wfId, (s) => ({ ...s, items, processed: s.files, figures: undefined, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `${why} Upload your own files and run again to have them analyzed.`, decisionPath, missing: undefined, trace: undefined }))
         setModal({
           kind: 'run', wf, live, phase: 'finished', startedAt,
           outcome: { source: 'sample', count: items.length, decisions: decisionPath ? [`${wf.decisions[0].block.name}: ${decisionPath} (sample rule, not evaluated by Claude)`] : [], note: why, target: routeAfterRun(wf, []) },
@@ -333,9 +336,11 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
         })
         const decisionTexts = chosen.map((c) => (c.res ? `${c.d.block.name}: ${c.res.path}${c.path?.target ? ` → ${c.path.target}` : ''}${c.res.reason ? ` (${c.res.reason})` : ''}` : `${c.d.block.name}: not evaluated`))
         const firstDoc = texts.find((t) => t.text.trim())
+        const items = settle(wf, r.items)
         patch(wfId, (s) => ({
           ...s,
-          items: r.items,
+          items,
+          processed: names,
           figures: r.figures,
           status: 'done',
           runAt: Date.now(),
@@ -351,19 +356,19 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
         const kit = kitOf(wf, stateRef.current[wfId])
         if (ai?.json && kit?.expected.length && names.length && names.every((n) => kitNames(kit).includes(n))) {
           patch(wfId, (s) => ({ ...s, grade: { status: 'checking' } }))
-          gradeAgainstKey(ai, kit.expected, r.items)
+          gradeAgainstKey(ai, kit.expected, items)
             .then((result) => patch(wfId, (s) => (s.runAt && s.grade?.status === 'checking' ? { ...s, grade: { status: 'done', result } } : s)))
             .catch((e: Error) => patch(wfId, (s) => ({ ...s, grade: { status: 'error', error: e.message } })))
         }
         setModal((m) =>
           m && m.kind === 'run' && m.wf.id === wfId
-            ? { ...m, phase: 'finished', outcome: { source: 'files', count: r.items.length, decisions: decisionTexts, note: r.missing.length ? `Missing: ${r.missing.join(', ')}` : undefined, target: routeAfterRun(wf, chosen.map((c) => ({ targetId: c.path?.targetId }))) } }
+            ? { ...m, phase: 'finished', outcome: { source: 'files', count: items.length, decisions: decisionTexts, note: r.missing.length ? `Missing: ${r.missing.join(', ')}` : undefined, target: routeAfterRun(wf, chosen.map((c) => ({ targetId: c.path?.targetId }))) } }
             : m,
         )
       } catch (e) {
         const items = generateItems(wf)
         const msg = (e as Error).message
-        patch(wfId, (s) => ({ ...s, items, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `Claude couldn’t analyze your files (${msg}), so sample results are shown.`, decisionPath: decisionPathFor(wf, items), trace: undefined }))
+        patch(wfId, (s) => ({ ...s, items, processed: s.files, status: 'done', runAt: Date.now(), source: 'sample', summary: undefined, docPreview: undefined, runNote: `Claude couldn’t analyze your files (${msg}), so sample results are shown.`, decisionPath: decisionPathFor(wf, items), trace: undefined }))
         setModal((m) => (m && m.kind === 'run' && m.wf.id === wfId ? { ...m, phase: 'finished', outcome: { source: 'sample', count: items.length, decisions: [], error: msg, target: routeAfterRun(wf, []) } } : m))
       }
     },
@@ -394,11 +399,21 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
         const names = files.map((f) => (typeof f === 'string' ? f : f.name))
         patch(wfId, (s) => ({ ...s, files: [...new Set([...s.files, ...names])], status: s.status === 'done' ? 'done' : 'ready' }))
       },
-      removeFile: (wfId, name) => patch(wfId, (s) => ({ ...s, files: s.files.filter((f) => f !== name), status: s.files.length > 1 ? s.status : 'empty' })),
+      removeFile: (wfId, name) => patch(wfId, (s) => ({ ...s, files: s.files.filter((f) => f !== name), status: s.status === 'done' || s.files.length > 1 ? s.status : 'empty' })),
+      newRun: (wfId) =>
+        patch(wfId, (s) => {
+          const kept = s.status === 'done' && s.runAt ? [{ runAt: s.runAt, files: s.processed ?? s.files, items: s.items, summary: s.summary, figures: s.figures, decisionPath: s.decisionPath, source: s.source }, ...(s.history ?? [])].slice(0, 20) : s.history
+          fileObjs.current.delete(wfId)
+          return { ...freshWf(), history: kept, ui: s.ui, sampleKit: s.sampleKit }
+        }),
       run: (wfId) => void runWorkflow(wfId),
       setUi: (wfId, key, value) => patch(wfId, (s) => ({ ...s, ui: { ...(s.ui ?? {}), [key]: value } })),
       finishRun,
-      setItemStatus: (wfId, itemId, status) => patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, status } : i)), generated: {} })),
+      setItemStatus: (wfId, itemId, status) => patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, status, decision: undefined } : i)), generated: {} })),
+      decideItem: (wfId, itemId, action) => {
+        const wf = spec.workflows.find((w) => w.id === wfId)
+        if (wf) patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? decide(wf, i, action) : i)), generated: {} }))
+      },
       editItem: (wfId, itemId, p) => patch(wfId, (s) => ({ ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, ...p } : i)), generated: {} })),
       generate: (wf, o) => {
         setGenerating((g) => ({ ...g, [o.id]: true }))
@@ -418,6 +433,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
             st.summary,
             app?.skillsFor?.(o.id) ?? [],
             wf.steps.filter((b) => b.id !== o.id).flatMap((b) => (app?.skillsFor?.(b.id) ?? []).map((skill) => ({ block: b.name, skill }))),
+            st.figures ?? {},
           )
             .then((doc) => done(doc))
             .catch((e: Error) => done(undefined, e.message))
@@ -434,13 +450,12 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
               description: o.instructions,
               workflowName: wf.name,
               files: s.files,
-              items: s.items.filter((i) => i.category !== 'Within threshold'),
+              items: routedTo(wf, o.id, s.items).items,
               columns: metaFor(wf).columns,
               decision: (it) => {
-                const w = wordsFor(wf)
-                const d = it.status === 'approved' ? w.approved : it.status === 'dismissed' ? w.rejected : 'Not yet decided'
-                const o = overrideOf(wf, it)
-                return o ? `${d} (overrides ${o})` : d
+                const d = decisionText(wf, it)
+                const ov = overrideOf(wf, it)
+                return ov ? `${d} (overrides ${ov})` : d
               },
             })
         download(blob, `${o.name.replace(/[^\w-]+/g, '_')}.${ext}`).then((r) => {
@@ -505,7 +520,7 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
                     onClick={() => navigate({ kind: 'page', pageId: p.id })}
                     accent={spec.accent}
                     soft={spec.accentSoft}
-                    badge={state[w.id].status === 'done' ? waitingOn(p, state[w.id].items) : undefined}
+                    badge={state[w.id].status === 'done' ? waitingOn(w, p, state[w.id].items) : undefined}
                     tag={changeMark.get(p.id)}
                   />
                 ))}
@@ -523,13 +538,6 @@ export default function GeneratedApp({ spec, storageKey, ai, app }: { spec: AppS
               </div>
             ))}
           </nav>
-          <div className="flex items-center gap-2.5 border-t border-slate-100 px-4 py-3">
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-200 text-[11px] font-semibold text-slate-600">AM</span>
-            <div className="min-w-0">
-              <div className="truncate text-[12.5px] font-medium">Alex Morgan</div>
-              <div className="truncate text-[11px] text-slate-400">{spec.audience ? spec.audience.replace(/^\w/, (c) => c.toUpperCase()) : 'Team member'}</div>
-            </div>
-          </div>
         </aside>
 
         {/* Main */}
@@ -636,11 +644,12 @@ function ChangeTag({ label }: { label: 'New' | 'Updated' }) {
  * How many items still wait for a decision on this page. Only pages where people decide
  * items get a count, and only for the categories the page shows.
  */
-function waitingOn(p: SpecPage, items: Item[]): number | undefined {
+function waitingOn(wf: SpecWorkflow, p: SpecPage, items: Item[]): number | undefined {
+  if (!actionsFor(wf, p).length) return undefined
   let decides = p.kind === 'review' || p.kind === 'table'
   let cats: string[] | null = null
   if (p.kind === 'composed') {
-    const lists = (p.sections ?? []).filter((x) => x.type === 'findings' || x.type === 'table').map((x) => ('categories' in x ? x.categories : undefined))
+    const lists = (p.sections ?? []).filter((x) => x.type === 'findings' || x.type === 'table' || x.type === 'records' || x.type === 'comparison').map((x) => ('categories' in x ? x.categories : undefined))
     decides = lists.length > 0
     cats = lists.every((c) => c?.length) ? lists.flatMap((c) => c ?? []) : null
   }
@@ -668,7 +677,6 @@ function HomePage() {
   return (
     <div className="mx-auto max-w-5xl">
       <div className="rounded-3xl p-5 text-white md:p-7" style={{ background: `linear-gradient(135deg, ${spec.accent}, ${spec.accent}d9)` }}>
-        <div className="text-[12.5px] font-medium text-white/70">Welcome back, Alex</div>
         <h1 className="mt-1 text-[22px] font-semibold leading-tight tracking-tight md:text-[26px]">{spec.name}</h1>
         <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-white/85">{spec.purpose}</p>
       </div>
@@ -837,7 +845,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
         <div>
           <div className="mb-1 text-[11.5px] font-medium text-slate-500">Message</div>
           <textarea
-            defaultValue={`Hi team,\n\nAttached is the ${modal.wf.outputs[0]?.name ?? 'report'} from ${modal.wf.name}. ${(() => { const it = ctx.state[modal.wf.id].items; const w = wordsFor(modal.wf); return `Of ${countOf(it.length, w.one, w.many)}, ${it.filter((i) => i.status === 'approved').length} ${w.approved.toLowerCase()} and ${it.filter((i) => i.status === 'dismissed').length} ${w.rejected.toLowerCase()} during review.` })()}\n\nThanks,\nAlex`}
+            defaultValue={`Hi team,\n\nAttached is the ${modal.wf.outputs[0]?.name ?? 'report'} from ${modal.wf.name}. ${(() => { const it = ctx.state[modal.wf.id].items; const w = wordsFor(modal.wf); const r = routedTo(modal.wf, modal.connector.id, it).items; const tally = decisionTally(modal.wf, r); return `${countOf(r.length, w.one, w.many)}${tally ? `: ${tally}` : ''}.` })()}\n\nThanks`}
             rows={6}
             className="w-full rounded-lg border border-slate-200 p-2.5 focus:outline-none focus:ring-2"
           />
@@ -845,7 +853,7 @@ function ModalView({ modal, setModal, spec, onConnected }: { modal: Modal; setMo
         <div className="flex flex-wrap gap-2">
           {modal.wf.outputs.map((o) => (
             <span key={o.id} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 text-[12px] text-slate-600">
-              <Paperclip size={12} /> {o.name}.{(o.fields.format || 'pdf').toLowerCase() === 'excel' ? 'csv' : (o.fields.format || 'pdf').toLowerCase()}
+              <Paperclip size={12} /> {o.name}.{({ excel: 'xlsx', word: 'docx', csv: 'csv', html: 'html' } as Record<string, string>)[(o.fields.format || 'pdf').toLowerCase()] ?? 'pdf'}
             </span>
           ))}
         </div>

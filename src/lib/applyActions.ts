@@ -57,6 +57,7 @@ export function applyActions(project: Project, actions: AIAction[], mark = false
             instructions: a.block.instructions,
             considerations: a.block.considerations,
             fields: a.block.fields,
+            spec: a.block.spec,
           }),
           selected: false,
         }
@@ -284,4 +285,24 @@ export function stripMarks(project: Project): Project {
     }),
     edges: project.edges.map((e) => (e.data?.aiMark ? { ...e, data: {} } : e)),
   }
+}
+
+/**
+ * Brings what a build wrote on its copy of the flowchart (block specs, new pages and their
+ * connections) onto the live project, leaving everything else the user has as it is.
+ */
+export function adoptSpecs(live: Project, drafted: Project): Project {
+  const byId = new Map(drafted.nodes.map((n) => [n.id, n]))
+  const nodes = live.nodes.map((n) => {
+    const d = byId.get(n.id)
+    return d && isBlock(d) && isBlock(n) && d.data.spec !== n.data.spec ? ({ ...n, data: { ...n.data, spec: d.data.spec } } as AppNode) : n
+  })
+  const liveIds = new Set(live.nodes.map((n) => n.id))
+  const added = drafted.nodes.filter((n) => !liveIds.has(n.id))
+  const ids = new Set([...liveIds, ...added.map((n) => n.id)])
+  const edges = [
+    ...live.edges,
+    ...drafted.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && !live.edges.some((x) => x.source === e.source && x.target === e.target)),
+  ]
+  return { ...live, nodes: [...nodes, ...added], edges }
 }

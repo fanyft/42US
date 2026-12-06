@@ -1,7 +1,7 @@
 import type { AIProvider } from '../ai/types'
 import type { SpecBlock, SpecWorkflow } from './spec'
 import { plural, type Item } from './sampleData'
-import { ITEM_SHAPE, cleanItems, figureLabelsOf, str, strList, workflowBrief, type DecisionResult } from './design'
+import { ITEM_SHAPE, resultShapeText, cleanItems, figureLabelsOf, str, strList, workflowBrief, type DecisionResult } from './design'
 import { formatAmount, runCalculations, type Calculation } from './calc'
 import { skillsPrompt, type SkillVersion } from '../lib/skills'
 
@@ -137,7 +137,7 @@ Results of the earlier steps (build on them; don't redo their work unless this s
 ${priorText(prior)}
 
 Report:
-- "items": the results THIS step produces (issues found, records extracted, items to review), each citing where it came from in "location" (file and page, row or date) with the real amounts, dates and references. Never invent data. ${d ? `Categories: ${d.categories.join(', ') || '(choose sensible ones)'}. Table columns (keys for "cols"): ${d.columns.map((c) => `${c.key} = ${c.label}`).join(', ')}.` : 'Choose sensible categories and a few key fields in "cols".'} A step that only prepares data for later steps may return no items.
+- "items": the results THIS step produces (issues found, records extracted, items to review), each citing where it came from in "location" (file and page, row or date) with the real amounts, dates and references. Never invent data. ${d ? resultShapeText(wf, b) : 'Choose sensible categories and a few key fields in "cols".'} A step that only prepares data for later steps may return no items.
 - "replaces": if this step revises the results of earlier steps (re-classifies, re-evaluates or filters them), the block ids of those steps; then return the complete revised list in "items". Otherwise [].
 - "calculations": every calculation your results rely on (totals, differences, balances, percentages, counts), each as a formula of plain numbers, e.g. {"label": "Adjusted bank balance", "formula": "91515.23 + 22000 - 8420", "result": "105095.23", "figure": "adjBank"}. Use + - * / ( ) and sum(a, b, …), round(x, 2), abs(x); no thousands separators; separate arguments with ", ". The app recomputes each one exactly and uses its own result. Set "figure" when a calculation gives one of the figures below.
 ${figureLabels.size ? `- "figures": values for any of these figures that this step determines (plain amounts like "91515.23"; leave out the ones it doesn't):\n${[...figureLabels].map(([k, l]) => `  ${k}: ${l}`).join('\n')}` : '- "figures": {}'}
@@ -176,7 +176,9 @@ const SEV = { low: 0, medium: 1, high: 2 }
  * any result's category isn't one the design knows, since then the count can't be trusted.
  */
 export function judgeByRule(wf: SpecWorkflow, blockId: string, outputs: Map<string, StepOutput>): { path: string; reason: string } | undefined {
-  const rule = wf.design?.decisionRules?.find((r) => r.block === blockId)
+  const own = wf.decisions.find((d) => d.block.id === blockId)?.block.spec?.rule
+  if (own?.mode === 'judge') return undefined
+  const rule = own ? { ...own, minSeverity: undefined } : wf.design?.decisionRules?.find((r) => r.block === blockId)
   if (!rule) return undefined
   const replaced = new Set([...outputs.values()].flatMap((o) => o.replaces))
   const items = [...outputs.entries()].filter(([id]) => !replaced.has(id)).flatMap(([, o]) => o.items)
@@ -265,7 +267,8 @@ export async function runSteps(ai: AIProvider, app: { appName: string; appInstru
       emit()
       if (d) {
         try {
-          const local = skillsOf(b.id).length ? undefined : judgeByRule(wf, b.id, outputs)
+          // a rule defined on the block always applies; a rule Claude inferred for an older app only when no skill decides it
+          const local = skillsOf(b.id).length && !b.spec?.rule ? undefined : judgeByRule(wf, b.id, outputs)
           const r = local ?? (await runDecision(ai, app, d, outputs, skillsOf(b.id)))
           if (local) t.byRule = true
           const chosen = d.paths.find((p) => (p.label || p.target).toLowerCase() === r.path.toLowerCase()) ?? d.paths.find((p) => p.label && r.path.toLowerCase().includes(p.label.toLowerCase()))

@@ -1,5 +1,7 @@
 import type { OutputDoc, SampleInput } from './design'
-import { writeXlsx, type SheetData } from './office'
+import { writeDocx, writeXlsx, type DocxBlock, type SheetData } from './office'
+
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 import type { Item } from './sampleData'
 
 /** Generates small, real files for the preview's output actions. */
@@ -99,6 +101,12 @@ export interface ReportInput {
 const included = (items: Item[]) => items
 const defaultDecision = (it: Item) => (it.status === 'approved' ? 'Approved' : it.status === 'dismissed' ? 'Rejected' : 'Not yet decided')
 
+const tallyOf = (items: Item[], textOf: (it: Item) => string) => {
+  const t = new Map<string, number>()
+  for (const it of items) t.set(textOf(it), (t.get(textOf(it)) ?? 0) + 1)
+  return [...t].sort((a, b) => Number(a[0] === 'Not yet decided') - Number(b[0] === 'Not yet decided')).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', ')
+}
+
 export function buildPdf(r: ReportInput): Blob {
   const items = included(r.items)
   const lines: PdfLine[] = [
@@ -108,7 +116,7 @@ export function buildPdf(r: ReportInput): Blob {
     { text: ' ', size: 6 },
     ...wrap(r.description, 95).map((t) => ({ text: t, size: 10 })),
     { text: ' ', size: 8 },
-    { text: `${items.length} ${items.length === 1 ? 'result' : 'results'}: ${items.filter((i) => i.status === 'approved').length} approved, ${items.filter((i) => i.status === 'dismissed').length} rejected, ${items.filter((i) => i.status === 'open').length} not yet decided`, size: 12, bold: true, gap: 4 },
+    { text: `${items.length} ${items.length === 1 ? 'result' : 'results'}: ${tallyOf(items, r.decision ?? defaultDecision)}`, size: 12, bold: true, gap: 4 },
   ]
   items.forEach((it, i) => {
     lines.push({ text: `${i + 1}. [${it.category}] ${it.title}`, size: 10.5, bold: true, gap: 6, color: it.severity === 'high' ? [0.7, 0.1, 0.1] : [0.1, 0.12, 0.16] })
@@ -155,8 +163,20 @@ export function buildOutput(format: string, r: ReportInput): { blob: Blob; ext: 
     }
     case 'csv':
       return { blob: buildCsv(r), ext: 'csv' }
-    case 'word':
-      return { blob: buildHtml(r, true), ext: import.meta.env.VITE_HOSTED ? 'html' : 'doc' }
+    case 'word': {
+      const items = included(r.items)
+      const blocks: DocxBlock[] = [
+        { kind: 'title', text: r.outputName },
+        { kind: 'subtitle', text: `${r.appName} · ${r.workflowName} · generated ${new Date().toLocaleString()}` },
+        ...(r.description ? [{ kind: 'paragraph' as const, text: r.description }] : []),
+        {
+          kind: 'table',
+          columns: ['#', 'Item', 'Type', 'Location', 'Detail', 'Decision'],
+          rows: items.map((it, i) => [String(i + 1), it.title, it.category, it.location, `${it.detail}${it.note ? `\nNote: ${it.note}` : ''}`, (r.decision ?? defaultDecision)(it)]),
+        },
+      ]
+      return { blob: new Blob([writeDocx(blocks) as BlobPart], { type: DOCX }), ext: 'docx' }
+    }
     case 'html':
       return { blob: buildHtml(r), ext: 'html' }
     default:
@@ -242,6 +262,15 @@ export function buildFromDoc(format: string, doc: OutputDoc, appName: string): {
     }
     return { blob: makePdf(lines), ext: 'pdf' }
   }
+  if (f === 'word') {
+    const blocks: DocxBlock[] = [{ kind: 'title', text: doc.title }, { kind: 'subtitle', text: `${appName} · generated ${new Date().toLocaleString()}` }]
+    for (const sec of doc.sections) {
+      if (sec.heading) blocks.push({ kind: 'heading', text: sec.heading })
+      sec.paragraphs.forEach((p) => blocks.push({ kind: 'paragraph', text: p }))
+      if (sec.table) blocks.push({ kind: 'table', columns: sec.table.columns, rows: sec.table.rows })
+    }
+    return { blob: new Blob([writeDocx(blocks) as BlobPart], { type: DOCX }), ext: 'docx' }
+  }
   const e = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;')
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${e(doc.title)}</title>
 <style>body{font-family:Calibri,Arial,sans-serif;color:#111827;max-width:820px;margin:40px auto;line-height:1.5}h1{font-size:24px;margin:0}.meta{color:#6b7280;font-size:13px}h2{font-size:17px;margin-top:24px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #e5e7eb;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f3f4f6}</style></head>
@@ -255,7 +284,7 @@ ${doc.sections
   )
   .join('\n')}
 </body></html>`
-  return { blob: new Blob([html], { type: 'text/html' }), ext: f === 'word' && !import.meta.env.VITE_HOSTED ? 'doc' : 'html' }
+  return { blob: new Blob([html], { type: 'text/html' }), ext: 'html' }
 }
 
 /* ---------- sample input files written by Claude ---------- */

@@ -23,15 +23,19 @@ interface Props {
   /** Why Claude wasn't used, when it wasn't */
   noAiReason?: string
   /** Where the three Claude passes are */
-  stage?: 'analyzing' | 'questions' | 'applying' | 'designing' | 'reviewing' | 'sampling' | 'done'
+  stage?: 'analyzing' | 'questions' | 'applying' | 'drafting' | 'designing' | 'reviewing' | 'sampling' | 'done'
   /** When the current pass started */
   stageStartedAt?: number
   /** Seconds each finished pass took */
-  times?: { analyze?: number; design?: number; review?: number; sample?: number }
+  times?: { analyze?: number; draft?: number; design?: number; review?: number; sample?: number }
   /** Claude's analysis of the flowchart (pass 1) */
   analysis?: FlowAnalysis
-  /** What Claude's review changed (pass 3) */
-  fixes?: string[]
+  /** Problems found checking the blocks' details against each other */
+  checks?: string[]
+  /** Details Claude wrote on blocks that didn't define them */
+  proposed?: { blockId: string; name: string; parts: string[] }[]
+  /** Why Claude couldn't write the details, if it couldn't */
+  draftError?: string
   /** Continue without answering Claude's questions */
   onSkip?: () => void
   /** What the sample-data pass is doing right now */
@@ -62,6 +66,8 @@ const SECTION_NAME: Record<string, string> = {
   text: 'explanation',
 }
 
+const PART_LABEL: Record<string, string> = { produces: 'what it produces', rule: 'its rule', page: 'layout and actions', arrives: 'how often it comes in' }
+
 const KIND_NAME: Record<string, string> = {
   upload: 'add files',
   review: 'review results',
@@ -75,7 +81,7 @@ const KIND_NAME: Record<string, string> = {
  * 1) reading the flowchart (instant, local), 2) the Claude request (live timer,
  * then what Claude understood and designed), 3) opening the preview.
  */
-export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, designing, onAnswer, noAiReason, stage, stageStartedAt, times, analysis, fixes, onSkip, sampleProgress, answerChanges, answerError, round }: Props) {
+export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, designing, onAnswer, noAiReason, stage, stageStartedAt, times, analysis, checks, proposed, draftError, onSkip, sampleProgress, answerChanges, answerError, round }: Props) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!pending) return
@@ -117,7 +123,7 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
   }, [pending, needsReading, onDone, error])
 
   const live = stageStartedAt ? Math.max(0, Math.round((now - stageStartedAt) / 1000)) : 0
-  const order = ['analyzing', 'questions', 'applying', 'designing', 'reviewing', 'sampling', 'done']
+  const order = ['analyzing', 'questions', 'applying', 'drafting', 'designing', 'reviewing', 'sampling', 'done']
   const after = (x: string) => order.indexOf(st) > order.indexOf(x)
   const blocks = spec.counts.blocks
   const uiBlocks = spec.workflows.flatMap((w) => w.steps.filter((x) => x.type === 'ui'))
@@ -229,10 +235,28 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
               )}
 
               <Step
-                state={st === 'designing' ? 'active' : st === 'analyzing' || st === 'questions' || st === 'applying' ? 'todo' : error && !designed.length ? 'error' : 'done'}
-                title={st === 'designing' ? `Claude is designing the app… ${live}s` : error && after('designing') && !designed.length ? 'Claude couldn’t design the app' : after('designing') ? `Claude designed the app${times?.design !== undefined ? ` (${times.design}s)` : ''}` : 'Design the app'}
+                state={st === 'drafting' ? 'active' : after('drafting') ? (draftError ? 'error' : 'done') : 'todo'}
+                title={st === 'drafting' ? `Claude is writing the app’s details on your flowchart… ${live}s` : after('drafting') ? (draftError ? 'Claude couldn’t write the details' : proposed?.length ? `Claude proposed details for ${proposed.length} block${proposed.length === 1 ? '' : 's'}${times?.draft !== undefined ? ` (${times.draft}s)` : ''}` : 'Every block already defines its details') : 'Define what each block does in the app'}
               >
-                {st === 'designing' && <Line>Deciding the pages, what goes on each, the results and realistic sample data, from its analysis.</Line>}
+                {st === 'drafting' && <Line>For blocks that don’t define them yet: what each step produces, each decision’s rule, each page’s layout and actions. Details you’ve already set are kept exactly.</Line>}
+                {draftError && <Line tone="error">{draftError.replace(/\.$/, '')}. Blocks without details use plain defaults.</Line>}
+                {after('drafting') && !!proposed?.length && (
+                  <>
+                    {proposed.map((x) => (
+                      <Line key={x.blockId}>
+                        • <b className="font-medium text-slate-700">{x.name}</b>: {x.parts.map((p) => PART_LABEL[p] ?? p).join(', ')}
+                      </Line>
+                    ))}
+                    <Line>They’re on the flowchart, marked “Proposed”: open a block to check or change them, then Update App.</Line>
+                  </>
+                )}
+              </Step>
+
+              <Step
+                state={st === 'designing' ? 'active' : order.indexOf(st) < order.indexOf('designing') ? 'todo' : error && !designed.length ? 'error' : 'done'}
+                title={st === 'designing' ? `Claude is writing the content… ${live}s` : error && after('designing') && !designed.length ? 'Claude couldn’t write the content' : after('designing') ? `Claude wrote the content${times?.design !== undefined ? ` (${times.design}s)` : ''}` : 'Write the content'}
+              >
+                {st === 'designing' && <Line>Sample results, page introductions and its understanding of each workflow, following the details on your blocks.</Line>}
                 {error && <Line tone="error">{error.replace(/\.$/, '')}. The app was built from built-in templates instead; try again with Update App.</Line>}
                 {after('designing') &&
                   !error &&
@@ -252,15 +276,15 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
                         <b className="font-semibold text-slate-700">Results:</b> {w.design!.itemNounPlural || plural(w.design!.itemNoun)} in {w.design!.categories.length} categories ({w.design!.categories.join(', ')}) · {w.design!.items.length} sample results
                       </div>
                       <div>
-                        <b className="font-semibold text-slate-700">Columns:</b> {w.design!.columns.map((c) => c.label).join(', ')}
+                        <b className="font-semibold text-slate-700">Fields:</b> {w.design!.columns.map((c) => c.label).join(', ') || 'none'}
                       </div>
                       <div>
-                        <b className="font-semibold text-slate-700">Pages Claude decided on:</b>
+                        <b className="font-semibold text-slate-700">Pages (from your UI blocks):</b>
                         <ul className="mt-1 space-y-1">
                           {w.pages.map((p) => (
                             <li key={p.id} className="rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200">
                               <span className="font-semibold text-slate-700">{p.name}</span>
-                              {p.purpose && <span>: {p.purpose}</span>}
+                              {p.actions && <span className="text-slate-400"> · {p.actions.length ? p.actions.map((a) => a.label).join(' / ') : 'read-only'}</span>}
                               {p.sections?.length ? (
                                 <div className="mt-0.5 text-[11.5px] text-slate-400">{p.sections.map((x) => SECTION_NAME[x.type] ?? x.type).join(' · ')}</div>
                               ) : (
@@ -291,19 +315,18 @@ export default function BuildOverlay({ spec, mode, onDone, pending, ai, error, d
               </Step>
 
               <Step
-                state={st === 'reviewing' ? 'active' : after('reviewing') && times?.review !== undefined ? 'done' : 'todo'}
-                title={st === 'reviewing' ? `Claude is reviewing its design… ${live}s` : after('reviewing') && times?.review !== undefined ? `Claude reviewed its design (${times.review}s)` : 'Review the design'}
+                state={st === 'reviewing' ? 'active' : after('reviewing') && times?.review !== undefined ? (checks?.length ? 'error' : 'done') : 'todo'}
+                title={st === 'reviewing' ? 'Checking the details against each other…' : after('reviewing') && times?.review !== undefined ? (checks?.length ? `${checks.length} thing${checks.length === 1 ? '' : 's'} to fix on your flowchart` : 'The details fit together') : 'Check the details fit together'}
               >
-                {st === 'reviewing' && <Line>Checking every block is covered, decisions and outputs are reachable, columns and figures are consistent, and sample numbers add up.</Line>}
-                {after('reviewing') && times?.review !== undefined && (fixes?.length ? (
+                {after('reviewing') && times?.review !== undefined && (checks?.length ? (
                   <>
-                    <Line>Fixed {fixes.length} thing{fixes.length === 1 ? '' : 's'}:</Line>
-                    {fixes.map((f, i) => (
+                    {checks.map((f, i) => (
                       <Line key={i}>• {f}</Line>
                     ))}
+                    <Line>The app is built anyway; what can’t be shown is left out until you fix it.</Line>
                   </>
                 ) : (
-                  <Line>No problems found.</Line>
+                  <Line>Every column, category, figure, rule and action a block names exists.</Line>
                 ))}
               </Step>
 

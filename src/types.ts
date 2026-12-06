@@ -1,4 +1,5 @@
 import type { SkillVersion } from './lib/skills'
+import type { BlockSpec } from './lib/blockSpec'
 import type { Edge, Node } from '@xyflow/react'
 
 export type BlockType = 'document' | 'process' | 'output' | 'connector' | 'ui' | 'decision'
@@ -17,6 +18,8 @@ export interface BlockData {
   aiMark?: AiMark
   /** Skills this block uses, each pinned to a version */
   skills?: SkillRef[]
+  /** What the block defines about the app: results, rule, page layout and actions (see lib/blockSpec) */
+  spec?: BlockSpec
 }
 
 /** A skill pinned on a block (its content is in Project.skills) */
