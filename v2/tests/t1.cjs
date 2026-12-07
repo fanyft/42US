@@ -70,7 +70,12 @@ const project = {
   await p.screenshot({ path: D + '/s2-diff.png' })
 
   // 4. Run it
-  await p.click('[data-tab="run"]')
+  await p.click('[data-tab="app"]')
+  if (await p.locator('[data-testid="design-app"]').count()) await p.click('[data-testid="design-app"]')
+  else if (await p.locator('[data-testid="redesign"]:not([disabled])').count()) await p.click('[data-testid="redesign"]')
+  await p.waitForSelector('[data-testid="app-name"]')
+  await p.waitForFunction(() => !document.querySelector('[data-testid="redesign"]')?.textContent?.includes('…'))
+  log('4 screens:', (await p.locator('[data-nav]').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ').trim()).join(' / '))
   await p.click('[data-testid="new-run"]')
   await p.waitForSelector('[data-testid="pending"]')
   await p.setInputFiles('[data-testid="upload"]', D + '/population.csv')
@@ -82,8 +87,7 @@ const project = {
   await p.click('[data-testid="pending"] button:has-text("Amount")')
   await p.click('[data-testid="pending"] button:has-text("Continue")')
   try { await p.waitForSelector('[data-testid="pending"] button:has-text("Sign off")', { timeout: 20000 }) } catch (e) { await p.screenshot({ path: D + '/fail.png' }); console.log((await p.locator('main').innerText()).slice(0, 3000)); console.log(errors.join('\n')); process.exit(1) }
-  const box = await p.locator('[data-stage="Each selection"]').innerText()
-  log('4 box summary:', box.split('\n').slice(0, 2).join(' / '))
+  log('4 review on screen:', await p.locator('[data-testid="screen-title"]').innerText())
   await p.screenshot({ path: D + '/s3-review.png', fullPage: false })
   await p.click('[data-testid="pending"] button:has-text("Mark the rest")')
   await p.fill('[data-testid="pending"] input[placeholder^="Your name"]', 'A. Auditor')
@@ -93,8 +97,9 @@ const project = {
   const out = await p.evaluate(() => window.__output || '')
   log('4 workpaper sees tickmarks + sign-off:', out.includes('"tickmark"') && out.includes('A. Auditor') ? 'yes' : out.slice(0, 300))
   // what the box made
-  const rows = await p.locator('[data-stage="Each selection"] tbody tr').count()
-  const flagged = await p.evaluate(() => [...document.querySelectorAll('[data-stage="Each selection"] tbody tr')].map((tr) => tr.innerText.replace(/\s+/g, ' ')))
+  log('5 results screen:', await p.locator('[data-testid="screen-title"]').innerText())
+  const rows = await p.locator('[data-section="table"] tbody tr').count()
+  const flagged = await p.evaluate(() => [...document.querySelectorAll('[data-section="table"] tbody tr')].map((tr) => tr.innerText.replace(/\s+/g, ' ')))
   log('5 box rows:', rows, '\n  ' + flagged.join('\n  '))
   await p.click('button:has-text("Download")')
   await wait(300)
@@ -103,12 +108,14 @@ const project = {
 
   // 6. Persisted
   await p.reload()
-  await p.click('[data-tab="run"]')
+  await p.click('[data-tab="app"]')
+  await p.click('text=Run 1')
   await p.waitForSelector('text=Finished')
   log('6 after reload: finished run is there')
 
   // 7. Change an answer: later steps and the review are redone
-  await p.locator('[data-stage="Sampling parameters"] button:has-text("Change")').click()
+  await p.click('[data-nav="Sampling parameters"]')
+  await p.locator('[data-section="action"] button:has-text("Change")').first().click()
   await p.waitForSelector('[data-testid="pending"] input[type=number]')
   await p.locator('[data-testid="pending"] input[type=number]').first().fill('3')
   await p.click('[data-testid="pending"] button:has-text("Continue")')

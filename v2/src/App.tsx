@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
-import { AlertTriangle, ChevronDown, FileUp, LayoutGrid, Loader2, Pencil, Play, Plus, ScrollText, Square, Trash2, Wand2, Workflow } from 'lucide-react'
+import { AlertTriangle, AppWindow, ChevronDown, FileUp, LayoutGrid, Loader2, Pencil, Plus, ScrollText, Square, Trash2, Wand2, Workflow } from 'lucide-react'
 import type { Block, BlockKind, Project } from './model'
 import { KINDS, kindInfo } from './blocks'
 import Canvas, { DND, NODE_W, absPos } from './ui/Canvas'
 import { BlockPanel, ConnectorsNote, EdgePanel } from './ui/BlockPanel'
-import RunView from './ui/RunView'
+import AppView from './ui/AppView'
 import { blockState, buildProject } from './build/compile'
 import { draftFromProcedure, layout } from './build/draft'
+import { designApp, designState } from './build/design'
+import { makeSamples, samplesState } from './build/samples'
 import { byId, enclosing, upstream } from './engine/graph'
 import { deleteProject, loadIndex, loadProject, newProject, saveIndex, saveProject, putFile } from './lib/store'
 import { getSample } from './lib/claude'
@@ -236,12 +238,15 @@ function Designer({ project, setProject, building, onBuild, onDraft, drafting }:
 
 export default function App() {
   const [project, setProject, open, create, remove] = useProject()
-  const [tab, setTab] = useState<'design' | 'run'>('design')
+  const [tab, setTab] = useState<'design' | 'app'>('design')
+  const [full, setFull] = useState(false)
+  const [work, setWork] = useState<string>()
   const [building, setBuilding] = useState<string>()
   const [buildMsg, setBuildMsg] = useState<string>()
   const [claudeOk, setClaudeOk] = useState<boolean>()
   const [drafting, setDrafting] = useState(false)
   const [info, setInfo] = useState<string[]>()
+  const [readyNote, setReadyNote] = useState(false)
   const abort = useRef<AbortController>(undefined)
   const latest = useRef(project)
   latest.current = project
@@ -249,11 +254,13 @@ export default function App() {
   useEffect(() => { void getSample().then((s) => setClaudeOk(!!s)) }, [])
 
   const toBuild = useMemo(() => project.blocks.filter((b) => blockState(project, b) !== 'built'), [project])
+  const next = !project.blocks.length ? undefined : toBuild.length ? `Build ${toBuild.length} block${toBuild.length === 1 ? '' : 's'}` : designState(project) !== 'current' ? (project.app?.design ? 'Update the app' : 'Design the app') : project.blocks.some((b) => b.kind === 'data') && samplesState(project) !== 'current' ? 'Make sample files' : undefined
 
-  const build = useCallback(async (only?: Set<string>) => {
+  const build = useCallback(async (only?: Set<string>): Promise<boolean> => {
     abort.current = new AbortController()
     setBuildMsg(undefined)
     let n = 0
+    let ok = true
     try {
       await buildProject(latest.current, (p, b, phase, err) => {
         if (phase === 'start') { setBuilding(b.id); n++ }
@@ -266,10 +273,61 @@ export default function App() {
         }
         if (phase === 'failed') setBuildMsg(`Couldn’t build “${b.title}”: ${err}`)
       }, abort.current.signal, only)
-    } catch { /* message already shown */ }
+    } catch { ok = false /* message already shown */ }
     setBuilding(undefined)
-    if (n === 0 && !only) setBuildMsg('Everything is already built.')
+    void n
+    return ok && !abort.current.signal.aborted
   }, [setProject])
+
+  const setApp = useCallback((app: Partial<NonNullable<Project['app']>>) => {
+    const cur = latest.current
+    const next: Project = { ...cur, app: { words: cur.app?.words ?? '', ...cur.app, ...app }, updatedAt: Date.now() }
+    latest.current = next
+    setProject(next)
+  }, [setProject])
+
+  const design = useCallback(async (): Promise<boolean> => {
+    abort.current = new AbortController()
+    setBuildMsg(undefined)
+    setWork('Designing the app…')
+    try {
+      setApp({ design: await designApp(latest.current, abort.current.signal) })
+      return true
+    } catch (e) {
+      if (!abort.current.signal.aborted) setBuildMsg(`Couldn’t design the app: ${(e as Error).message}`)
+      return false
+    } finally {
+      setWork(undefined)
+    }
+  }, [setApp])
+
+  const samples = useCallback(async (): Promise<boolean> => {
+    abort.current = new AbortController()
+    setBuildMsg(undefined)
+    setWork('Making sample files…')
+    try {
+      setApp({ samples: await makeSamples(latest.current, (t) => setWork(`${t}…`), abort.current.signal) })
+      return true
+    } catch (e) {
+      if (!abort.current.signal.aborted) setBuildMsg(`Couldn’t make sample files: ${(e as Error).message}`)
+      return false
+    } finally {
+      setWork(undefined)
+    }
+  }, [setApp])
+
+  /** Everything outstanding: the blocks, then the app's design, then sample files */
+  const buildAll = useCallback(async () => {
+    let p = latest.current
+    if (p.blocks.some((b) => blockState(p, b) !== 'built') && !(await build())) return
+    p = latest.current
+    if (p.blocks.some((b) => blockState(p, b) !== 'built')) return
+    let designed = false
+    if (designState(p) !== 'current') { if (!(await design())) return; designed = true }
+    p = latest.current
+    if (p.blocks.some((b) => b.kind === 'data') && samplesState(p) !== 'current' && !(await samples())) return
+    if (designed) setReadyNote(true)
+  }, [build, design, samples])
 
   const draft = useCallback(async (text: string) => {
     if (!text.trim()) return
@@ -285,6 +343,8 @@ export default function App() {
     setDrafting(false)
   }, [setProject])
 
+  if (full) return <AppView key={project.id} project={project} setProject={(p) => { latest.current = p; setProject(p) }} full onFull={setFull} work={work} onBuild={() => void buildAll()} onDesign={() => void design()} onSamples={() => void samples()} />
+
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-[52px] shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3">
@@ -293,30 +353,37 @@ export default function App() {
         <span className="mx-1 hidden h-5 w-px bg-slate-200 sm:block" />
         <ProjectMenu project={project} onRename={(name) => setProject({ ...project, name, updatedAt: Date.now() })} onOpen={open} onCreate={create} onDelete={remove} />
         <nav className="ml-2 flex rounded-xl bg-slate-100 p-0.5">
-          {(['design', 'run'] as const).map((t) => (
+          {(['design', 'app'] as const).map((t) => (
             <button key={t} onClick={() => setTab(t)} className={`rounded-lg px-3 py-1 text-[12.5px] font-semibold ${tab === t ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`} data-tab={t}>
-              {t === 'design' ? 'Design' : 'Run'}
+              {t === 'design' ? 'Flowchart' : 'App'}
             </button>
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-2">
           {claudeOk === false && <span className="hidden text-[12px] text-amber-700 lg:block">Claude is only available when this opens in Claude.</span>}
-          {building ? (
-            <button onClick={() => abort.current?.abort()} className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-[12.5px] font-semibold text-slate-700" title="Stop building">
-              <Loader2 size={14} className="animate-spin" /> Building “{project.blocks.find((b) => b.id === building)?.title}” <Square size={11} />
+          {building || work ? (
+            <button onClick={() => abort.current?.abort()} className="inline-flex max-w-[360px] items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-[12.5px] font-semibold text-slate-700" title="Stop" data-testid="working-on">
+              <Loader2 size={14} className="shrink-0 animate-spin" /> <span className="truncate">{building ? `Building “${project.blocks.find((b) => b.id === building)?.title}”` : work}</span> <Square size={11} className="shrink-0" />
             </button>
           ) : (
-            <button onClick={() => void build()} disabled={!toBuild.length} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-[12.5px] font-semibold text-white hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500" data-testid="build">
-              <Wand2 size={14} /> {toBuild.length ? `Build ${toBuild.length} block${toBuild.length === 1 ? '' : 's'}` : 'Built'}
+            <button onClick={() => void buildAll()} disabled={!next} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-[12.5px] font-semibold text-white hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500" data-testid="build">
+              <Wand2 size={14} /> {next ?? 'Built'}
             </button>
           )}
-          {tab === 'design' && <button onClick={() => setTab('run')} className="hidden items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-[12.5px] font-semibold text-slate-700 hover:bg-slate-50 sm:inline-flex"><Play size={13} /> Run</button>}
+          {tab === 'design' && <button onClick={() => setTab('app')} className="hidden items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-[12.5px] font-semibold text-slate-700 hover:bg-slate-50 sm:inline-flex"><AppWindow size={13} /> See the app</button>}
         </div>
       </header>
       {buildMsg && (
         <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-[12.5px] text-amber-900">
           <AlertTriangle size={14} /> <span className="flex-1">{buildMsg}</span>
           <button onClick={() => setBuildMsg(undefined)} className="text-amber-700 hover:underline">Dismiss</button>
+        </div>
+      )}
+      {readyNote && tab === 'design' && (
+        <div className="flex items-center gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-[12.5px] text-emerald-900" data-testid="ready-note">
+          <AppWindow size={14} /> <span className="flex-1 font-medium">The app is ready: Claude laid out its screens{project.app?.samples ? ' and made sample files to try it on' : ''}.</span>
+          <button onClick={() => { setTab('app'); setReadyNote(false) }} className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[12px] font-semibold text-white hover:bg-emerald-700">See the app</button>
+          <button onClick={() => setReadyNote(false)} className="text-emerald-700 hover:underline">Dismiss</button>
         </div>
       )}
       {info && (
@@ -332,7 +399,7 @@ export default function App() {
             <Designer project={project} setProject={setProject} building={building} onBuild={(only) => void build(only)} onDraft={(t) => void draft(t)} drafting={drafting} />
           </ReactFlowProvider>
         ) : (
-          <RunView key={project.id} project={project} onBuild={() => void build()} />
+          <AppView key={project.id} project={project} setProject={(p) => { latest.current = p; setProject(p) }} full={false} onFull={setFull} work={work} onBuild={() => void buildAll()} onDesign={() => void design()} onSamples={() => void samples()} />
         )}
       </div>
     </div>

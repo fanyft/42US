@@ -39,10 +39,11 @@ const D = __dirname
   await wait(400)
 
   await p.click('[data-testid="build"]')
-  await p.waitForFunction(() => document.querySelector('[data-testid="build"]')?.textContent?.includes('Built'), null, { timeout: 20000 })
+  await p.waitForFunction(() => document.querySelector('[data-testid="build"]')?.textContent?.match(/Built|Make sample/), null, { timeout: 20000 })
   log('3 built')
 
-  await p.click('[data-tab="run"]')
+  await p.click('[data-tab="app"]')
+  await p.waitForSelector('[data-testid="app-name"]', { timeout: 20000 })
   await p.click('[data-testid="new-run"]')
   await p.waitForSelector('[data-testid="pending"]')
   await p.setInputFiles('[data-testid="upload"]', D + '/selections.csv')

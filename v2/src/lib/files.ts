@@ -290,7 +290,9 @@ export function cellText(v: Cell | undefined, type?: FieldType): string {
   if (typeof v === 'number') {
     if (type === 'money') return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     if (type === 'percent') return `${v}%`
-    return Number.isInteger(v) ? v.toLocaleString('en-US') : v.toLocaleString('en-US', { maximumFractionDigits: 4 })
+    if (Number.isInteger(v)) return v.toLocaleString('en-US')
+    // Amounts with cents read as amounts: 1,284.50, not 1,284.5
+    return Math.round(v * 100) === v * 100 ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v.toLocaleString('en-US', { maximumFractionDigits: 4 })
   }
   return String(v)
 }

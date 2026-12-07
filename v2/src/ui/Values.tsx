@@ -90,10 +90,11 @@ function Traced({ row, f, onShow, children }: { row: Row; f: Field; onShow?: Sho
   )
 }
 
-export function TableView({ value, onShow, max = 200, extra }: { value: Extract<Value, { kind: 'table' }>; onShow?: ShowSource; max?: number; extra?: (r: Row) => ReactNode }) {
+export function TableView({ value, onShow, max = 200, extra, columns, rowClass }: { value: Extract<Value, { kind: 'table' }>; onShow?: ShowSource; max?: number; extra?: (r: Row) => ReactNode; columns?: string[]; rowClass?: (r: Row) => string }) {
   const [all, setAll] = useState(false)
   const rows = all ? value.rows : value.rows.slice(0, max)
-  const cols = value.columns
+  const picked = columns?.length ? columns.map((k) => value.columns.find((c) => c.key === k)).filter((c): c is Field => !!c) : []
+  const cols = picked.length ? picked : value.columns
   if (!value.rows.length) return <p className="text-[12.5px] italic text-slate-400">No rows.</p>
   return (
     <div className="overflow-x-auto rounded-xl ring-1 ring-slate-200">
@@ -103,7 +104,7 @@ export function TableView({ value, onShow, max = 200, extra }: { value: Extract<
         </thead>
         <tbody>
           {rows.map((r) => (
-            <tr key={r._id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60">
+            <tr key={r._id} className={`border-b border-slate-100 last:border-0 ${rowClass?.(r) || 'hover:bg-slate-50/60'}`}>
               {cols.map((c) => (
                 <td key={c.key} className={`px-2.5 py-1.5 align-top ${c.type === 'money' || c.type === 'number' || c.type === 'percent' ? 'whitespace-nowrap text-right tabular-nums' : ''}`}>
                   <Traced row={r} f={c} onShow={onShow}><CellView v={r[c.key] as Cell} f={c} /></Traced>

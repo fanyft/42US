@@ -37,9 +37,10 @@ export function BlockPanel({ project, block, building, onChange, onDelete, onBui
   const [words, setWords] = useState(block.words)
   const [title, setTitle] = useState(block.title)
   const titleRef = useRef<HTMLInputElement>(null)
-  useEffect(() => { setWords(block.words); setTitle(block.title) }, [block.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [view, setView] = useState(block.view ?? '')
+  useEffect(() => { setWords(block.words); setTitle(block.title); setView(block.view ?? '') }, [block.id]) // eslint-disable-line react-hooks/exhaustive-deps
   // Save as the person types, without rebuilding anything
-  useEffect(() => { const t = setTimeout(() => { if (words !== block.words || title !== block.title) onChange({ ...block, words, title }) }, 350); return () => clearTimeout(t) }, [words, title]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const t = setTimeout(() => { if (words !== block.words || title !== block.title || view !== (block.view ?? '')) onChange({ ...block, words, title, view: view || undefined }) }, 350); return () => clearTimeout(t) }, [words, title, view]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!block.title || block.title === k.name) titleRef.current?.select() }, [block.id]) // eslint-disable-line react-hooks/exhaustive-deps
   const name = valueNames(project).get(block.id)
   const avail = availableTo(project, block.id)
@@ -61,6 +62,12 @@ export function BlockPanel({ project, block, building, onChange, onDelete, onBui
           <span className={label}>In your words</span>
           <textarea value={words} onChange={(e) => setWords(e.target.value)} placeholder={k.placeholder} className="min-h-[130px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px] leading-relaxed outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" data-testid="words" />
           <p className="mt-1 text-[11.5px] text-slate-400">{block.kind === 'foreach' ? 'Drag the blocks that repeat into this box. ' : ''}Your words are what the tool follows. Claude reads them when you build.</p>
+          {!block.parent && (
+            <div className="mt-3">
+              <span className={label}>What people see in the app</span>
+              <textarea value={view} onChange={(e) => setView(e.target.value)} placeholder={'Optional: what the screen for this step shows, e.g. “the exceptions first, in red, with the invoice beside them; totals at the top”.'} className="min-h-[64px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" data-testid="view-words" />
+            </div>
+          )}
         </div>
 
         <div>

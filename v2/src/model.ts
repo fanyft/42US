@@ -24,6 +24,8 @@ export interface Block {
   parent?: string
   /** Claude's reading of the words, and the spec the app follows */
   understanding?: Understanding
+  /** What the person using the app sees on this block's screen, in the builder's words */
+  view?: string
 }
 
 export interface Edge {
@@ -230,6 +232,8 @@ export interface Project {
   procedure?: string
   blocks: Block[]
   edges: Edge[]
+  /** The app people use: how it looks, in words, and the design Claude made from them */
+  app?: AppSpec
   createdAt: number
   updatedAt: number
 }
@@ -289,3 +293,109 @@ export type Answer =
   | { kind: 'person'; values: Record<string, Cell | string[]> }
   | { kind: 'send'; approved?: boolean; sentAt?: number; result?: string; received?: boolean; reply?: Record<string, Cell | string[]>; files?: FileRef[] }
   | { kind: 'review'; marks: Record<string, string>; notes: Record<string, string>; signedBy?: string; signedAt?: number }
+
+/* ---------- the app people use ---------- */
+
+export interface AppSpec {
+  /** The builder's words about the app as a whole: its name, look, home screen */
+  words: string
+  design?: AppDesign
+  samples?: SampleSet
+}
+
+export type SectionWidth = 'full' | 'twoThirds' | 'half' | 'third'
+export type SectionType = 'text' | 'figures' | 'table' | 'record' | 'files' | 'document' | 'chart' | 'action'
+export type Tone = 'good' | 'bad' | 'warn' | 'neutral'
+
+export interface Figure {
+  label: string
+  /** The value it is worked out from */
+  from: string
+  agg: 'count' | 'sum' | 'average' | 'min' | 'max' | 'value'
+  /** The column (table) or field (record) */
+  column?: string
+  /** Count or add only rows where this column equals this value */
+  where?: { column: string; equals: Cell }
+  tone?: Tone
+}
+
+export interface Section {
+  id: string
+  type: SectionType
+  title?: string
+  width: SectionWidth
+  /** text: markdown written for the screen */
+  text?: string
+  /** table, record, files, document, chart: the value shown */
+  from?: string
+  /** table: the columns shown, in order (all when empty) */
+  columns?: string[]
+  /** table: rows coloured by a column's value */
+  tones?: { column: string; equals: Cell; tone: Tone }[]
+  /** table: only rows where a column equals a value */
+  filter?: { column: string; equals: Cell }
+  figures?: Figure[]
+  chart?: { kind: 'bar' | 'donut'; by: string; sum?: string }
+  /** action: the blocks whose form shows here (the screen's own blocks when empty) */
+  blocks?: string[]
+}
+
+export interface Screen {
+  id: string
+  title: string
+  /** Short name in the app's menu */
+  nav: string
+  /** The blocks this screen is where people do their part: upload, answer, review, send. Results of later steps can show too. */
+  blocks: string[]
+  sections: Section[]
+}
+
+export interface AppDesign {
+  /** Hash of what it was designed from */
+  basis: string
+  name: string
+  tagline: string
+  /** Markdown for the home screen: what the tool does, in a few lines */
+  intro: string
+  accent: 'indigo' | 'emerald' | 'sky' | 'violet' | 'rose' | 'amber' | 'slate'
+  screens: Screen[]
+  /** What Claude couldn't do from the words, or chose */
+  notes: string[]
+  /** The builder moved, resized or removed sections by hand since the design */
+  adjusted?: boolean
+  at: number
+}
+
+export interface PlantedProblem {
+  problem: string
+  where: string
+  /** What the tool should do about it */
+  expect: string
+}
+
+export interface SampleFile {
+  block: string
+  file: FileRef
+  /** What the file is, in a few words */
+  about: string
+}
+
+export interface SampleCheck {
+  runId: string
+  results: { problem: string; caught: boolean; how: string }[]
+  /** Anything else the results got wrong */
+  other: string[]
+  at: number
+}
+
+export interface SampleSet {
+  /** Hash of the data blocks and checks the samples were made for */
+  basis: string
+  scenario: string
+  files: SampleFile[]
+  /** Answers to Person input blocks, by block id */
+  answers: Record<string, Record<string, Cell | string[]>>
+  planted: PlantedProblem[]
+  check?: SampleCheck
+  at: number
+}

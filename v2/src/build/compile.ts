@@ -193,7 +193,7 @@ export function cleanSpec(kind: BlockKind, raw: Record<string, unknown>, avail: 
   }
 }
 
-function flowText(project: Project, focus: string): string {
+export function flowText(project: Project, focus?: string): string {
   const names = valueNames(project)
   const map = byId(project)
   return buildOrder(project).map((b) => {
