@@ -55,10 +55,10 @@ function cleanChanges(v: unknown): Change[] {
   }).filter((c) => c.op !== 'add' || !!c.kind)
 }
 
-export async function askAssistant(p: Project, message: string, history: ChatMessage[], signal?: AbortSignal): Promise<{ text: string; changes: Change[]; questions: string[] }> {
+export async function askAssistant(p: Project, message: string, history: ChatMessage[], signal?: AbortSignal, revising?: ChatMessage): Promise<{ text: string; changes: Change[]; questions: string[] }> {
   const check = p.app?.samples?.check
   const missed = check?.results.filter((r) => !r.caught) ?? []
-  const convo = history.slice(-10).map((m) => `${m.role === 'you' ? 'Auditor' : 'You'}: ${clip(m.text, 1500)}${m.changes?.length ? `\n  (proposed ${m.changes.length} change${m.changes.length === 1 ? '' : 's'}; ${m.status === 'applied' ? 'applied' : m.status === 'discarded' ? 'not applied' : 'not decided yet'})` : ''}`).join('\n')
+  const convo = history.slice(-10).map((m) => `${m.role === 'you' ? 'Auditor' : 'You'}: ${clip(m.text, 1500)}${m.changes?.length ? `\n  (proposed ${m.changes.length} change${m.changes.length === 1 ? '' : 's'}; ${m.status === 'applied' ? 'applied' : m.status === 'discarded' ? 'not applied' : m.status === 'revised' ? 'replaced by a revised proposal' : 'not decided yet'})` : ''}`).join('\n')
   const prompt = `You are the assistant in Flowbuild, where an auditor builds an audit tool as a flowchart of blocks, each described in their own words. The tool is built from those words, and its app’s screens are laid out from them. The auditor tells you what is wrong or what they want; you propose concrete changes to the flowchart that fix it. They see your changes and decide whether to apply them, so be specific and complete.
 
 The blocks (use any kind, as often as needed):
@@ -70,8 +70,14 @@ The flowchart (ids in brackets; indented blocks are inside a For each box and re
 ${flowListing(p)}
 ${missed.length ? `\nThe last try on sample files missed these planted problems:\n${missed.map((m) => `- ${m.problem}: ${m.how}`).join('\n')}${check?.other.length ? `\nOther problems in the results: ${check.other.join(' ')}` : ''}\n` : ''}
 ${convo ? `The conversation so far:\n${convo}\n` : ''}
-The auditor now says:
+${revising ? `Your last proposal, which the auditor has NOT applied:
+${clip(JSON.stringify(revising.changes ?? []), 16000)}
+
+Their feedback on it:
 ${clip(message, 8000)}
+
+Revise the proposal according to their feedback. Return the complete revised list of changes: it replaces the last proposal entirely, so repeat the changes they are happy with. In "reply", say briefly what you changed in the proposal.` : `The auditor now says:
+${clip(message, 8000)}`}
 
 ${CHANGE_DOC}
 

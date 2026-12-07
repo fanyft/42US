@@ -434,7 +434,7 @@ export interface ChatMessage {
   text: string
   changes?: Change[]
   questions?: string[]
-  status?: 'proposed' | 'applied' | 'discarded'
+  status?: 'proposed' | 'applied' | 'discarded' | 'revised'
   /** What happened when the changes were applied */
   outcome?: string[]
   at: number
