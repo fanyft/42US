@@ -10,7 +10,7 @@ const D = __dirname
   const log = (...a) => console.log(...a)
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   await p.goto('file://' + D + '/../../flowbuild2.html')
-  await p.evaluate(() => localStorage.clear())
+  await p.evaluate(() => { localStorage.clear(); localStorage.setItem('fb2.example', '1') })
   await p.reload()
   await p.waitForSelector('[data-testid="procedure"]')
   await p.fill('[data-testid="procedure"]', 'Vouch each sample selection to the supporting invoice. Agree the amount. Confirm with the vendor where the invoice is missing.')

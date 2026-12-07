@@ -11,7 +11,7 @@ const D = __dirname
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   const proj = () => p.evaluate(() => { const ix = JSON.parse(localStorage.getItem('fb2.projects')); return JSON.parse(localStorage.getItem('fb2.p.' + ix.activeId)) })
   await p.goto('file://' + D + '/../../flowbuild2.html')
-  await p.evaluate(() => localStorage.clear())
+  await p.evaluate(() => { localStorage.clear(); localStorage.setItem('fb2.example', '1') })
   await p.reload()
   await p.fill('[data-testid="procedure"]', 'Vouch each sample selection to the supporting invoice.')
   await p.click('[data-testid="draft"]')

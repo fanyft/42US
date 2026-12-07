@@ -32,7 +32,7 @@ const project = {
   const log = (...a) => console.log(...a)
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   await p.goto(PAGE)
-  await p.evaluate(() => localStorage.clear())
+  await p.evaluate(() => { localStorage.clear(); localStorage.setItem('fb2.example', '1') })
   await p.reload()
   await p.waitForSelector('[data-kind="data"]')
 

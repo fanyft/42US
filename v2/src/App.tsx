@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
-import { AlertTriangle, AppWindow, ChevronDown, FileUp, LayoutGrid, Loader2, Pencil, Plus, ScrollText, Square, Trash2, Wand2, Workflow } from 'lucide-react'
+import { AlertTriangle, AppWindow, Sparkles, ChevronDown, FileUp, LayoutGrid, Loader2, Pencil, Plus, ScrollText, Square, Trash2, Wand2, Workflow } from 'lucide-react'
 import type { Block, BlockKind, Project } from './model'
 import { KINDS, kindInfo } from './blocks'
 import Canvas, { DND, NODE_W, absPos } from './ui/Canvas'
 import { BlockPanel, ConnectorsNote, EdgePanel } from './ui/BlockPanel'
 import AppView from './ui/AppView'
+import Assistant from './ui/Assistant'
 import { blockState, buildProject } from './build/compile'
 import { draftFromProcedure, layout } from './build/draft'
 import { designApp, designState } from './build/design'
@@ -15,6 +16,7 @@ import { deleteProject, loadIndex, loadProject, newProject, saveIndex, saveProje
 import { getSample } from './lib/claude'
 import { textOf } from './lib/files'
 import { uid } from './lib/util'
+import { exampleProject } from './example'
 
 function useProject(): [Project, (p: Project) => void, (id: string) => void, () => void, () => void] {
   const [project, setProject] = useState<Project>(() => {
@@ -54,7 +56,7 @@ function useProject(): [Project, (p: Project) => void, (id: string) => void, () 
   return [project, update, open, create, remove]
 }
 
-function ProjectMenu({ project, onRename, onOpen, onCreate, onDelete }: { project: Project; onRename: (n: string) => void; onOpen: (id: string) => void; onCreate: () => void; onDelete: () => void }) {
+function ProjectMenu({ project, onRename, onOpen, onCreate, onDelete, onExample }: { project: Project; onRename: (n: string) => void; onOpen: (id: string) => void; onCreate: () => void; onDelete: () => void; onExample: () => void }) {
   const [open, setOpen] = useState(false)
   const list = loadIndex().list
   return (
@@ -74,6 +76,7 @@ function ProjectMenu({ project, onRename, onOpen, onCreate, onDelete }: { projec
             <div className="mt-1 border-t border-slate-100 pt-1">
               <button onClick={() => { const n = prompt('Name this tool', project.name); if (n?.trim()) onRename(n.trim()); setOpen(false) }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-slate-700 hover:bg-slate-50"><Pencil size={13} /> Rename</button>
               <button onClick={() => { onCreate(); setOpen(false) }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-slate-700 hover:bg-slate-50"><Plus size={13} /> New tool</button>
+              <button onClick={() => { onExample(); setOpen(false) }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-slate-700 hover:bg-slate-50" data-testid="add-example"><ScrollText size={13} /> Add the Invoice vouching example</button>
               <button onClick={() => { if (confirm(`Delete “${project.name}” and its runs?`)) onDelete(); setOpen(false) }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-rose-600 hover:bg-rose-50"><Trash2 size={13} /> Delete</button>
             </div>
           </div>
@@ -247,11 +250,27 @@ export default function App() {
   const [drafting, setDrafting] = useState(false)
   const [info, setInfo] = useState<string[]>()
   const [readyNote, setReadyNote] = useState(false)
+  const [assistant, setAssistant] = useState(false)
   const abort = useRef<AbortController>(undefined)
   const latest = useRef(project)
   latest.current = project
 
   useEffect(() => { void getSample().then((s) => setClaudeOk(!!s)) }, [])
+
+  const addExample = useCallback(async (openIt: boolean) => {
+    const ex = await exampleProject()
+    saveProject(ex)
+    if (openIt) open(ex.id)
+  }, [open])
+  // The example comes with Flowbuild: added once, and opened if nothing else is there yet
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('fb2.example')) return
+      localStorage.setItem('fb2.example', '1')
+    } catch { return }
+    const cur = latest.current
+    void addExample(!cur.blocks.length && cur.name === 'Untitled tool')
+  }, [addExample])
 
   const toBuild = useMemo(() => project.blocks.filter((b) => blockState(project, b) !== 'built'), [project])
   const next = !project.blocks.length ? undefined : toBuild.length ? `Build ${toBuild.length} block${toBuild.length === 1 ? '' : 's'}` : designState(project) !== 'current' ? (project.app?.design ? 'Update the app' : 'Design the app') : project.blocks.some((b) => b.kind === 'data') && samplesState(project) !== 'current' ? 'Make sample files' : undefined
@@ -351,7 +370,7 @@ export default function App() {
         <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-600 text-white"><Workflow size={16} /></span>
         <span className="hidden text-[14px] font-bold text-slate-900 sm:block">Flowbuild</span>
         <span className="mx-1 hidden h-5 w-px bg-slate-200 sm:block" />
-        <ProjectMenu project={project} onRename={(name) => setProject({ ...project, name, updatedAt: Date.now() })} onOpen={open} onCreate={create} onDelete={remove} />
+        <ProjectMenu project={project} onRename={(name) => setProject({ ...project, name, updatedAt: Date.now() })} onOpen={open} onCreate={create} onDelete={remove} onExample={() => void addExample(true)} />
         <nav className="ml-2 flex rounded-xl bg-slate-100 p-0.5">
           {(['design', 'app'] as const).map((t) => (
             <button key={t} onClick={() => setTab(t)} className={`rounded-lg px-3 py-1 text-[12.5px] font-semibold ${tab === t ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`} data-tab={t}>
@@ -370,6 +389,7 @@ export default function App() {
               <Wand2 size={14} /> {next ?? 'Built'}
             </button>
           )}
+          <button onClick={() => setAssistant(!assistant)} className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] font-semibold ${assistant ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`} data-testid="assistant"><Sparkles size={13} /> <span className="hidden sm:inline">Assistant</span></button>
           {tab === 'design' && <button onClick={() => setTab('app')} className="hidden items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-[12.5px] font-semibold text-slate-700 hover:bg-slate-50 sm:inline-flex"><AppWindow size={13} /> See the app</button>}
         </div>
       </header>
@@ -392,6 +412,16 @@ export default function App() {
           <ul className="flex-1 space-y-0.5">{info.map((t, i) => <li key={i} className={i ? 'text-sky-800' : 'font-medium'}>{i ? '• ' : ''}{t}</li>)}</ul>
           <button onClick={() => setInfo(undefined)} className="text-sky-700 hover:underline">Dismiss</button>
         </div>
+      )}
+      {assistant && (
+        <Assistant
+          project={project}
+          getProject={() => latest.current}
+          setProject={(p) => { latest.current = p; setProject(p) }}
+          building={!!building || !!work}
+          onClose={() => setAssistant(false)}
+          onApplied={(p, andBuild) => { latest.current = p; setProject(p); if (andBuild) void buildAll() }}
+        />
       )}
       <div className="min-h-0 flex-1">
         {tab === 'design' ? (

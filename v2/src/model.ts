@@ -234,6 +234,8 @@ export interface Project {
   edges: Edge[]
   /** The app people use: how it looks, in words, and the design Claude made from them */
   app?: AppSpec
+  /** The conversation with the assistant about this tool */
+  chat?: ChatMessage[]
   createdAt: number
   updatedAt: number
 }
@@ -397,5 +399,43 @@ export interface SampleSet {
   answers: Record<string, Record<string, Cell | string[]>>
   planted: PlantedProblem[]
   check?: SampleCheck
+  at: number
+}
+
+/* ---------- the assistant ---------- */
+
+/** One change the assistant proposes to the flowchart; ids are block ids, or a ref for a block it adds */
+export interface Change {
+  op: 'add' | 'edit' | 'remove' | 'connect' | 'disconnect' | 'move' | 'app' | 'rename'
+  /** add: what the new block is called in later changes */
+  ref?: string
+  /** edit, remove, move: the block */
+  block?: string
+  kind?: BlockKind
+  title?: string
+  words?: string
+  view?: string
+  /** add, move: the For each box it goes in; empty for the top level */
+  inside?: string
+  /** add: put it just below this block */
+  after?: string
+  from?: string
+  to?: string
+  label?: string
+  /** app: the words about the app as a whole; rename: the tool's name */
+  text?: string
+  /** Which issue it addresses */
+  why?: string
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'you' | 'claude'
+  text: string
+  changes?: Change[]
+  questions?: string[]
+  status?: 'proposed' | 'applied' | 'discarded'
+  /** What happened when the changes were applied */
+  outcome?: string[]
   at: number
 }

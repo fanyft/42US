@@ -73,6 +73,9 @@ function groups(v: Extract<Value, { kind: 'table' }>, by: string, sum?: string):
   return [...m.entries()].map(([label, n]) => ({ label, n })).sort((a, b) => b.n - a.n).slice(0, 8)
 }
 
+/** Yes and agreed read green, No and exceptions red; other groups take the palette */
+const colorOf = (label: string, i: number) => (/^(yes|true|agreed?|ok|pass(ed)?)$/i.test(label) ? '#10b981' : /^(no|false|exceptions?|fail(ed)?)$/i.test(label) ? '#f43f5e' : PALETTE[i % PALETTE.length])
+
 function Chart({ s, v, accent }: { s: Section; v: Extract<Value, { kind: 'table' }>; accent: string }) {
   const g = groups(v, s.chart!.by, s.chart!.sum)
   const total = g.reduce((a, b) => a + b.n, 0) || 1
@@ -80,11 +83,11 @@ function Chart({ s, v, accent }: { s: Section; v: Extract<Value, { kind: 'table'
   if (!g.length) return <p className="text-[12.5px] italic text-slate-400">Nothing to chart.</p>
   if (s.chart!.kind === 'donut') {
     let acc = 0
-    const stops = g.map((x, i) => { const a = acc; acc += (x.n / total) * 360; return `${PALETTE[i % PALETTE.length]} ${a}deg ${acc}deg` }).join(', ')
+    const stops = g.map((x, i) => { const a = acc; acc += (x.n / total) * 360; return `${colorOf(x.label, i)} ${a}deg ${acc}deg` }).join(', ')
     return (
       <div className="flex flex-wrap items-center gap-5">
         <div className="relative h-28 w-28 shrink-0 rounded-full" style={{ background: `conic-gradient(${stops})` }}><div className="absolute inset-[22%] rounded-full bg-white" /></div>
-        <ul className="min-w-0 flex-1 space-y-1 text-[12px]">{g.map((x, i) => <li key={x.label} className="flex items-center gap-2"><span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: PALETTE[i % PALETTE.length] }} /><span className="min-w-0 flex-1 truncate text-slate-700">{x.label}</span><span className="tabular-nums text-slate-500">{fmt(x.n)}</span></li>)}</ul>
+        <ul className="min-w-0 flex-1 space-y-1 text-[12px]">{g.map((x, i) => <li key={x.label} className="flex items-center gap-2"><span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: colorOf(x.label, i) }} /><span className="min-w-0 flex-1 truncate text-slate-700">{x.label}</span><span className="tabular-nums text-slate-500">{fmt(x.n)}</span></li>)}</ul>
       </div>
     )
   }
@@ -94,7 +97,7 @@ function Chart({ s, v, accent }: { s: Section; v: Extract<Value, { kind: 'table'
       {g.map((x) => (
         <li key={x.label} className="grid grid-cols-[minmax(60px,30%)_1fr_auto] items-center gap-2">
           <span className="truncate text-slate-600">{x.label}</span>
-          <span className="h-3 rounded bg-slate-100"><span className="block h-3 rounded" style={{ width: `${Math.max(3, (x.n / max) * 100)}%`, background: accent }} /></span>
+          <span className="h-3 rounded bg-slate-100"><span className="block h-3 rounded" style={{ width: `${Math.max(3, (x.n / max) * 100)}%`, background: /^(yes|true|no|false)$/i.test(x.label) ? colorOf(x.label, 0) : accent }} /></span>
           <span className="tabular-nums text-slate-600">{fmt(x.n)}</span>
         </li>
       ))}
@@ -109,7 +112,7 @@ function Outline({ s, shape, fields }: { s: Section; shape?: Shape; fields?: Fie
   const cols = (s.columns?.length ? s.columns.map((k) => fields?.find((f) => f.key === k)?.label ?? k) : (fields ?? []).map((f) => f.label)).slice(0, 7)
   switch (s.type) {
     case 'figures':
-      return <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{s.figures!.map((f, i) => <div key={i} className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200"><div className="text-[11.5px] text-slate-500">{f.label}</div><div className="mt-1 text-[20px] font-semibold text-slate-300">—</div></div>)}</div>
+      return <div className="grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-3">{s.figures!.map((f, i) => <div key={i} className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200"><div className="text-[11.5px] text-slate-500">{f.label}</div><div className="mt-1 text-[20px] font-semibold text-slate-300">—</div></div>)}</div>
     case 'table':
       return (
         <div className="overflow-hidden rounded-xl ring-1 ring-slate-200">
@@ -154,11 +157,11 @@ export function SectionView({ s, ctx }: { s: Section; ctx: SectionCtx }) {
   else if (s.type === 'action') body = ctx.action(s)
   else if (waiting) body = <Outline s={s} shape={src?.shape} fields={src?.shape.fields} />
   else if (s.type === 'figures') body = (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-3">
       {s.figures!.map((f, i) => (
         <div key={i} className="rounded-xl bg-white p-3 ring-1 ring-slate-200">
           <div className="text-[11.5px] text-slate-500">{f.label}</div>
-          <div className={`mt-1 text-[21px] font-semibold tabular-nums ${figureVals[i] === undefined ? 'text-slate-300' : TONE_TEXT[f.tone ?? 'neutral']}`}>{figureVals[i] ?? '—'}</div>
+          <div className={`mt-1 break-words text-[21px] font-semibold leading-tight tabular-nums ${figureVals[i] === undefined ? 'text-slate-300' : TONE_TEXT[f.tone ?? 'neutral']}`}>{figureVals[i] ?? '—'}</div>
         </div>
       ))}
     </div>
