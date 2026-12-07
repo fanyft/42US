@@ -1,0 +1,41 @@
+Invoice no.,Vendor,Description,Amount
+INV-1000,Tailspin,Travel,1790.92
+INV-1001,Proseware,Software licence,2639.11
+INV-1002,Contoso,Office supplies,6679.70
+INV-1003,Litware,Office supplies,3736.66
+INV-1004,Adatum,Travel,2928.13
+INV-1005,Litware,Consulting,520.82
+INV-1006,Litware,Travel,3269.21
+INV-1007,Litware,Travel,10372.93
+INV-1008,Adatum,Office supplies,10026.43
+INV-1009,Proseware,Freight,4177.22
+INV-1010,Tailspin,Software licence,4687.11
+INV-1011,Litware,Office supplies,4883.73
+INV-1012,Litware,Freight,3296.52
+INV-1013,Proseware,Freight,4821.55
+INV-1014,Wingtip,Consulting,3921.39
+INV-1015,Litware,Office supplies,1428.05
+INV-1016,Wingtip,Travel,8601.68
+INV-1017,Wingtip,Travel,2476.86
+INV-1018,Tailspin,Office supplies,6863.25
+INV-1019,Wingtip,Travel,3109.45
+INV-1020,Proseware,Freight,5353.81
+INV-1021,Tailspin,Travel,1754.07
+INV-1022,Tailspin,Travel,9638.78
+INV-1023,Tailspin,Office supplies,5524.22
+INV-1024,Litware,Software licence,520.05
+INV-1025,Adatum,Office supplies,4780.94
+INV-1026,Adatum,Office supplies,5388.36
+INV-1027,Adatum,Consulting,10781.52
+INV-1028,Contoso,Travel,10220.24
+INV-1029,Wingtip,Travel,2335.32
+INV-1030,Proseware,Freight,2703.42
+INV-1031,Northwind,Travel,833.58
+INV-1032,Fabrikam,Travel,6042.37
+INV-1033,Contoso,Software licence,3495.54
+INV-1034,Tailspin,Office supplies,1072.07
+INV-1035,Northwind,Consulting,9857.86
+INV-1036,Fabrikam,Freight,769.69
+INV-1037,Wingtip,Freight,4180.41
+INV-1038,Northwind,Office supplies,8771.37
+INV-1039,Proseware,Consulting,7927.25
