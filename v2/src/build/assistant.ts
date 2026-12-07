@@ -131,7 +131,13 @@ export function describeChange(p: Project, c: Change, refs: Map<string, string> 
 
 /** Applies the changes in order; anything that can't be done is reported, not guessed */
 export function applyChanges(p0: Project, changes: Change[]): { project: Project; done: string[]; skipped: string[] } {
-  let p: Project = { ...p0, blocks: p0.blocks.map((b) => ({ ...b })), edges: [...p0.edges] }
+  // Only the latest changes are marked on the flowchart
+  let p: Project = { ...p0, blocks: p0.blocks.map(({ changed: _, ...b }) => ({ ...b })), edges: p0.edges.map(({ changed: _, ...e }) => e) }
+  const now = Date.now()
+  const mark = (b: Block, also?: string) => {
+    b.changed ??= { at: now, title: b.title, words: b.words, ...(b.view ? { view: b.view } : {}) }
+    if (also && !b.changed.added) b.changed.also = [...(b.changed.also ?? []), also]
+  }
   const refs = new Map<string, string>()
   const id = (x?: string) => (x ? refs.get(x) ?? (p.blocks.some((b) => b.id === x) ? x : undefined) : undefined)
   const get = (x?: string) => { const i = id(x); return i ? p.blocks.find((b) => b.id === i) : undefined }
@@ -174,7 +180,7 @@ export function applyChanges(p0: Project, changes: Change[]): { project: Project
         case 'add': {
           const box = c.inside ? get(c.inside) : undefined
           if (c.inside && box?.kind !== 'foreach') throw new Error('the box isn’t there')
-          const b: Block = { id: uid('b'), kind: c.kind!, title: (c.title ?? kindInfo(c.kind!).name).slice(0, 80), words: c.words ?? '', x: 0, y: 0, ...(c.view ? { view: c.view } : {}), ...(box ? { parent: box.id } : {}), ...(c.kind === 'foreach' ? { w: 560, h: 320 } : {}) }
+          const b: Block = { id: uid('b'), kind: c.kind!, title: (c.title ?? kindInfo(c.kind!).name).slice(0, 80), words: c.words ?? '', x: 0, y: 0, ...(c.view ? { view: c.view } : {}), ...(box ? { parent: box.id } : {}), ...(c.kind === 'foreach' ? { w: 560, h: 320 } : {}), changed: { at: now, added: true } }
           p.blocks.push(b)
           place(b, box?.id, get(c.after))
           if (c.ref) refs.set(c.ref, b.id)
@@ -183,6 +189,7 @@ export function applyChanges(p0: Project, changes: Change[]): { project: Project
         case 'edit': {
           const b = get(c.block)
           if (!b) throw new Error('that block isn’t there')
+          mark(b, c.kind && c.kind !== b.kind ? `Now a ${kindInfo(c.kind).name} block (was ${kindInfo(b.kind).name})` : undefined)
           if (c.title) b.title = c.title.slice(0, 80)
           if (c.words !== undefined) b.words = c.words
           if (c.view !== undefined) b.view = c.view || undefined
@@ -207,7 +214,9 @@ export function applyChanges(p0: Project, changes: Change[]): { project: Project
           if (!a || !b || a.id === b.id) throw new Error('one of the blocks isn’t there')
           const existing = p.edges.find((e) => e.from === a.id && e.to === b.id)
           if (existing) { if (c.label) p.edges = p.edges.map((e) => (e === existing ? { ...e, label: c.label } : e)); break }
-          p.edges.push({ id: uid('e'), from: a.id, to: b.id, ...(c.label ? { label: c.label } : {}) })
+          p.edges.push({ id: uid('e'), from: a.id, to: b.id, ...(c.label ? { label: c.label } : {}), changed: now })
+          mark(a, `New arrow to “${b.title}”`)
+          mark(b, `New arrow from “${a.title}”`)
           break
         }
         case 'disconnect': {
@@ -215,6 +224,8 @@ export function applyChanges(p0: Project, changes: Change[]): { project: Project
           const n = p.edges.length
           p.edges = p.edges.filter((e) => !(e.from === a && e.to === b))
           if (p.edges.length === n) throw new Error('there was no such arrow')
+          const fa = get(a), fb = get(b)
+          if (fa && fb) { mark(fa, `Arrow to “${fb.title}” removed`); mark(fb, `Arrow from “${fa.title}” removed`) }
           break
         }
         case 'move': {
@@ -225,6 +236,7 @@ export function applyChanges(p0: Project, changes: Change[]): { project: Project
           if (box && (box.id === b.id || enclosing(box, byId(p)).some((x) => x.id === b.id))) throw new Error('a box can’t go inside itself')
           if (b.parent) { const old = p.blocks.find((x) => x.id === b.parent); if (old) { b.x += old.x; b.y += old.y } }
           b.parent = box?.id
+          mark(b, box ? `Moved into “${box.title}”` : 'Taken out of its box')
           place(b, box?.id)
           break
         }

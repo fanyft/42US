@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, Loader2, MessageSquare, Minus, Plus, Send, Sparkles, Trash2, Wand2, X } from 'lucide-react'
+import { ArrowRight, Check, Loader2, MessageSquare, Minus, Plus, Send, Sparkles, Trash2, Wand2, Workflow, X } from 'lucide-react'
 import type { Change, ChatMessage, Project, Run } from '../model'
 import { applyChanges, askAssistant, describeChange, seenText } from '../build/assistant'
 import { diffLines, uid } from '../lib/util'
@@ -41,7 +41,7 @@ function ChangeCard({ project, c, names, on, onToggle }: { project: Project; c: 
   )
 }
 
-function Message({ project, m, busy, onApply, onDiscard, onFeedback, onAnswer }: { project: Project; m: ChatMessage; busy: boolean; onApply: (build: boolean, only: number[]) => void; onDiscard: () => void; onFeedback: (text: string) => void; onAnswer: (text: string) => void }) {
+function Message({ project, m, busy, onApply, onDiscard, onFeedback, onAnswer, onShow }: { project: Project; m: ChatMessage; busy: boolean; onApply: (build: boolean, only: number[]) => void; onDiscard: () => void; onFeedback: (text: string) => void; onAnswer: (text: string) => void; onShow?: () => void }) {
   const [off, setOff] = useState<Set<number>>(new Set())
   const [feedback, setFeedback] = useState('')
   const [answers, setAnswers] = useState<string[]>([])
@@ -68,7 +68,10 @@ function Message({ project, m, busy, onApply, onDiscard, onFeedback, onAnswer }:
         <div className={`rounded-2xl p-2.5 ring-1 ${m.status === 'applied' ? 'bg-emerald-50/60 ring-emerald-200' : m.status === 'discarded' || m.status === 'revised' ? 'bg-slate-50 opacity-70 ring-slate-200' : 'bg-indigo-50/50 ring-indigo-200'}`}>
           <div className="mb-2 px-0.5 text-[11.5px] font-semibold uppercase tracking-wide text-slate-500">{m.changes.length} change{m.changes.length === 1 ? '' : 's'} {m.status === 'applied' ? '· applied' : m.status === 'discarded' ? '· not applied' : m.status === 'revised' ? '· replaced by a revised proposal' : 'proposed'}</div>
           {m.status === 'applied' && m.outcome ? (
-            <ul className="space-y-1 text-[12px]">{m.outcome.map((o, i) => <li key={i} className={o.startsWith('Couldn’t') ? 'text-rose-700' : o.startsWith('Left out') ? 'text-slate-500' : 'text-emerald-800'}>{o.startsWith('Couldn’t') ? '✗' : o.startsWith('Left out') ? '–' : '✓'} {o}</li>)}</ul>
+            <>
+              <ul className="space-y-1 text-[12px]">{m.outcome.map((o, i) => <li key={i} className={o.startsWith('Couldn’t') ? 'text-rose-700' : o.startsWith('Left out') ? 'text-slate-500' : 'text-emerald-800'}>{o.startsWith('Couldn’t') ? '✗' : o.startsWith('Left out') ? '–' : '✓'} {o}</li>)}</ul>
+              {onShow && project.blocks.some((b) => b.changed) && <button onClick={onShow} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-[12px] font-semibold text-violet-700 ring-1 ring-violet-200 hover:bg-violet-50" data-testid="show-changes"><Workflow size={13} /> Show in the flowchart</button>}
+            </>
           ) : (
             <ul className="space-y-1.5">{m.changes.map((c, i) => <ChangeCard key={i} project={project} c={c} names={names} on={!off.has(i)} onToggle={open ? () => { const n = new Set(off); if (n.has(i)) n.delete(i); else n.add(i); setOff(n) } : undefined} />)}</ul>
           )}
@@ -96,7 +99,7 @@ function Message({ project, m, busy, onApply, onDiscard, onFeedback, onAnswer }:
 
 export interface Looking { run: Run; screen?: string }
 
-export default function Assistant({ project, getProject, setProject, onApplied, onClose, building, looking, onForget, top = 52 }: { project: Project; getProject: () => Project; setProject: (p: Project) => void; onApplied: (p: Project, build: boolean) => void; onClose: () => void; building: boolean; looking?: Looking; onForget?: () => void; top?: number }) {
+export default function Assistant({ project, getProject, setProject, onApplied, onClose, building, looking, onForget, top = 52, onShow }: { project: Project; getProject: () => Project; setProject: (p: Project) => void; onApplied: (p: Project, build: boolean) => void; onClose: () => void; building: boolean; looking?: Looking; onForget?: () => void; top?: number; onShow?: () => void }) {
   const [text, setText] = useState('')
   const [thinking, setThinking] = useState(false)
   const [error, setError] = useState<string>()
@@ -145,6 +148,7 @@ export default function Assistant({ project, getProject, setProject, onApplied, 
     onApplied(next, build && r.done.length > 0)
   }
 
+  const lastApplied = [...chat].reverse().find((m) => m.status === 'applied')?.id
   return (
     <aside className="fixed right-0 z-40 flex w-full flex-col rounded-bl-2xl border-b border-l border-slate-200 bg-white shadow-pop sm:w-[420px]" style={{ top, maxHeight: `calc(100vh - ${top}px)` }} data-testid="assistant-panel">
       <header className="flex items-center gap-2 border-b border-slate-100 px-4 py-3">
@@ -165,7 +169,7 @@ export default function Assistant({ project, getProject, setProject, onApplied, 
             </div>
           </div>
         )}
-        {chat.map((m) => <Message key={m.id} project={project} m={m} busy={thinking || building} onApply={(build, only) => decide(m, true, build, only)} onDiscard={() => decide(m, false, false)} onFeedback={(t) => void send(t, m)} onAnswer={(t) => void send(t)} />)}
+        {chat.map((m) => <Message key={m.id} project={project} m={m} busy={thinking || building} onApply={(build, only) => decide(m, true, build, only)} onDiscard={() => decide(m, false, false)} onFeedback={(t) => void send(t, m)} onAnswer={(t) => void send(t)} onShow={m.id === lastApplied ? onShow : undefined} />)}
         {thinking && <div className="flex items-center gap-2 text-[12.5px] text-slate-500"><Loader2 size={14} className="animate-spin" /> Thinking about your flowchart… <button onClick={() => abort.current?.abort()} className="text-slate-400 hover:underline">Stop</button></div>}
         {error && <div className="rounded-xl bg-rose-50 px-3 py-2 text-[12.5px] text-rose-800 ring-1 ring-rose-200">{error}</div>}
         <div ref={end} />

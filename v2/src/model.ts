@@ -26,6 +26,18 @@ export interface Block {
   understanding?: Understanding
   /** What the person using the app sees on this block's screen, in the builder's words */
   view?: string
+  /** Marked when the assistant last changed this block, with what it was before, until the person has seen it */
+  changed?: Marked
+}
+
+export interface Marked {
+  at: number
+  added?: boolean
+  title?: string
+  words?: string
+  view?: string
+  /** Other things changed: arrows, moved into a box */
+  also?: string[]
 }
 
 export interface Edge {
@@ -34,6 +46,8 @@ export interface Edge {
   to: string
   /** The path name, on edges leaving a Branch */
   label?: string
+  /** Added by the assistant, until the person has seen it */
+  changed?: number
 }
 
 export interface Understanding {

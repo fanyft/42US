@@ -3,7 +3,7 @@ import {
   Background, BackgroundVariant, Controls, Handle, MarkerType, NodeResizer, Position, ReactFlow, useReactFlow,
   type Connection, type Edge as FlowEdge, type Node, type NodeChangeset, type NodeProps, type NodeTypes, type EdgeChangeset,
 } from '@xyflow/react'
-import { AlertTriangle, CheckCircle2, CircleDashed, MousePointerClick, RefreshCw } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleDashed, MousePointerClick, RefreshCw, Sparkles } from 'lucide-react'
 import type { Block, BlockKind, Project } from '../model'
 import { kindInfo } from '../blocks'
 import { blockState } from '../build/compile'
@@ -33,12 +33,18 @@ function StateDot({ d }: { d: BlockData }) {
   return <span title="Not built yet"><CircleDashed size={13} className="text-slate-300" /></span>
 }
 
+/** What the assistant last changed, until the person has looked */
+function Mark({ added }: { added?: boolean }) {
+  return <span className="absolute -top-2.5 right-3 z-10 inline-flex items-center gap-1 rounded-full bg-violet-600 px-2 py-0.5 text-[10.5px] font-semibold text-white shadow-sm"><Sparkles size={10} /> {added ? 'Added by the assistant' : 'Changed by the assistant'}</span>
+}
+
 const BlockNode = memo(function BlockNode({ data, selected }: NodeProps<FNode>) {
   const b = data.block
   const k = kindInfo(b.kind)
   const Icon = k.icon
   return (
-    <div className={`rounded-2xl border bg-white transition-shadow ${selected ? 'border-indigo-400 shadow-[0_0_0_3px_rgba(99,102,241,.2)]' : 'border-slate-200 shadow-card'}`} style={{ width: NODE_W }}>
+    <div className={`relative rounded-2xl border bg-white transition-shadow ${selected ? 'border-indigo-400 shadow-[0_0_0_3px_rgba(99,102,241,.2)]' : b.changed ? 'border-violet-400 shadow-[0_0_0_3px_rgba(139,92,246,.18)]' : 'border-slate-200 shadow-card'}`} style={{ width: NODE_W }} data-changed={b.changed ? (b.changed.added ? 'added' : 'changed') : undefined}>
+      {b.changed && <Mark added={b.changed.added} />}
       <div className="px-3 pb-2.5 pt-2.5">
         <div className="flex items-center gap-2">
           <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${k.color.bg} ${k.color.text} ring-1 ${k.color.ring}`}><Icon size={13} strokeWidth={2.2} /></span>
@@ -61,7 +67,8 @@ const BoxNode = memo(function BoxNode({ data, selected }: NodeProps<FNode>) {
   const k = kindInfo('foreach')
   const Icon = k.icon
   return (
-    <div className={`h-full w-full rounded-3xl border-2 border-dashed ${selected ? 'border-indigo-400 bg-indigo-50/30' : 'border-slate-300 bg-slate-50/40'}`}>
+    <div className={`relative h-full w-full rounded-3xl border-2 border-dashed ${selected ? 'border-indigo-400 bg-indigo-50/30' : b.changed ? 'border-violet-400 bg-violet-50/30' : 'border-slate-300 bg-slate-50/40'}`} data-changed={b.changed ? (b.changed.added ? 'added' : 'changed') : undefined}>
+      {b.changed && <Mark added={b.changed.added} />}
       <NodeResizer isVisible={selected} minWidth={300} minHeight={180} lineClassName="!border-indigo-300" handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-indigo-400 !bg-white" />
       <div className="flex items-center gap-2 px-4 pt-3">
         <span className={`flex h-6 w-6 items-center justify-center rounded-lg bg-white ${k.color.text} ring-1 ${k.color.ring}`}><Icon size={13} /></span>
@@ -115,7 +122,8 @@ export default function Canvas({ project, selected, selectedEdge, building, onCh
 
   const edges = useMemo<FlowEdge[]>(() => project.edges.map((e) => ({
     id: e.id, source: e.from, target: e.to, label: e.label, type: 'smoothstep', selected: e.id === selectedEdge,
-    markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18, color: e.id === selectedEdge ? '#4f46e5' : '#94a3b8' },
+    markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18, color: e.id === selectedEdge ? '#4f46e5' : e.changed ? '#8b5cf6' : '#94a3b8' },
+    ...(e.changed && e.id !== selectedEdge ? { style: { stroke: '#8b5cf6', strokeWidth: 2 }, animated: true } : {}),
     labelBgPadding: [6, 3] as [number, number], labelBgBorderRadius: 6, zIndex: 5,
   })), [project.edges, selectedEdge])
 

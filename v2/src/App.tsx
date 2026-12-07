@@ -167,10 +167,22 @@ function ToolPanel({ project, onChange, onDraft, drafting }: { project: Project;
   )
 }
 
-function Designer({ project, setProject, building, onBuild, onDraft, drafting }: { project: Project; setProject: (p: Project) => void; building?: string; onBuild: (only?: Set<string>) => void; onDraft: (text: string) => void; drafting: boolean }) {
+function Designer({ project, setProject, building, onBuild, onDraft, drafting, focus }: { project: Project; setProject: (p: Project) => void; building?: string; onBuild: (only?: Set<string>) => void; onDraft: (text: string) => void; drafting: boolean; focus?: number }) {
   const [sel, setSel] = useState<string>()
   const [selEdge, setSelEdge] = useState<string>()
   const rf = useReactFlow()
+  const changed = project.blocks.filter((b) => b.changed)
+  // Asked to show what the assistant changed: frame those blocks and open the first
+  useEffect(() => {
+    if (!focus) return
+    const ids = project.blocks.filter((b) => b.changed).map((b) => b.id)
+    if (!ids.length) return
+    setSel(project.blocks.find((b) => b.changed && b.kind !== 'foreach')?.id ?? ids[0])
+    setSelEdge(undefined)
+    const t = setTimeout(() => void rf.fitView({ nodes: ids.map((id) => ({ id })), padding: 0.35, duration: 400, maxZoom: 1.1 }), 80)
+    return () => clearTimeout(t)
+  }, [focus]) // eslint-disable-line react-hooks/exhaustive-deps
+  const clearMarks = () => setProject({ ...project, blocks: project.blocks.map(({ changed: _, ...b }) => b), edges: project.edges.map(({ changed: _, ...e }) => e), updatedAt: Date.now() })
   const block = project.blocks.find((b) => b.id === sel)
   const edge = project.edges.find((e) => e.id === selEdge)
 
@@ -203,6 +215,13 @@ function Designer({ project, setProject, building, onBuild, onDraft, drafting }:
     <div className="flex h-full min-h-0">
       <Palette onAdd={(k) => add(k)} />
       <div className="relative min-w-0 flex-1">
+        {changed.length > 0 && (
+          <div className="absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full bg-white py-1 pl-3 pr-1 text-[12px] text-slate-700 shadow-pop ring-1 ring-violet-200" data-testid="changes-bar">
+            <Sparkles size={13} className="text-violet-600" />
+            <span>The assistant changed {changed.length} block{changed.length === 1 ? '' : 's'}, marked in purple. Click one to see what changed.</span>
+            <button onClick={clearMarks} className="rounded-full px-2.5 py-1 font-semibold text-violet-700 hover:bg-violet-50" data-testid="clear-marks">Clear marks</button>
+          </div>
+        )}
         <Canvas
           project={project}
           selected={sel}
@@ -254,6 +273,8 @@ export default function App() {
   // The run and screen on view in the app, so feedback can be about them
   const [looking, setLooking] = useState<Looking>()
   const [forgot, setForgot] = useState<string>()
+  const [focus, setFocus] = useState(0)
+  const showChanges = () => { setFull(false); setTab('design'); setAssistant(false); setReadyNote(false); setFocus((n) => n + 1) }
   const abort = useRef<AbortController>(undefined)
   const latest = useRef(project)
   latest.current = project
@@ -377,6 +398,7 @@ export default function App() {
       looking={seen}
       onForget={() => seen && setForgot(seen.run.id + (seen.screen ?? ''))}
       top={full ? 0 : 52}
+      onShow={showChanges}
     />
   )
   const feedback = () => { setForgot(undefined); setAssistant(true) }
@@ -441,7 +463,7 @@ export default function App() {
       <div className="min-h-0 flex-1">
         {tab === 'design' ? (
           <ReactFlowProvider key={project.id}>
-            <Designer project={project} setProject={setProject} building={building} onBuild={(only) => void build(only)} onDraft={(t) => void draft(t)} drafting={drafting} />
+            <Designer project={project} setProject={setProject} building={building} onBuild={(only) => void build(only)} onDraft={(t) => void draft(t)} drafting={drafting} focus={focus} />
           </ReactFlowProvider>
         ) : (
           <AppView key={project.id} project={project} setProject={(p) => { latest.current = p; setProject(p) }} full={false} onFull={setFull} work={work} onBuild={() => void buildAll()} onDesign={() => void design()} onSamples={() => void samples()} onLook={setLooking} onFeedback={feedback} />

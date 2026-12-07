@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, Lightbulb, Loader2, Trash2, Wand2 } from 'lucide-react'
+import { AlertTriangle, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, Lightbulb, Loader2, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import type { Block, BlockKind, Edge, Project, Spec } from '../model'
 import { KINDS, kindInfo } from '../blocks'
 import { availableTo, blockState } from '../build/compile'
@@ -28,6 +28,29 @@ function SpecDetails({ spec }: { spec: Spec }) {
   }
 }
 
+const sentences = (s: string) => s.replace(/\s+/g, ' ').trim().split(/(?<=[.!?;:])\s+/).filter(Boolean)
+
+/** What the assistant changed in this block, against what it was */
+function ChangedNote({ block, onSeen }: { block: Block; onSeen: () => void }) {
+  const c = block.changed!
+  const words = !c.added && c.words !== undefined && c.words !== block.words ? diffLines(sentences(c.words), sentences(block.words)) : undefined
+  const view = !c.added && (c.view ?? '') !== (block.view ?? '') ? diffLines(sentences(c.view ?? ''), sentences(block.view ?? '')) : undefined
+  const line = (d: { kind: string; text: string }, i: number) => <div key={i} className={d.kind === 'add' ? 'text-emerald-700' : d.kind === 'del' ? 'text-rose-600 line-through' : 'text-slate-500'}>{d.kind === 'add' ? '+ ' : d.kind === 'del' ? '− ' : ''}{d.text}</div>
+  return (
+    <div className="rounded-xl bg-violet-50 p-3 text-[12.5px] ring-1 ring-violet-200" data-testid="changed-note">
+      <div className="mb-1 flex items-center gap-1.5 font-semibold text-violet-900"><Sparkles size={13} /> {c.added ? 'The assistant added this block' : 'The assistant changed this block'}</div>
+      {!c.added && c.title !== undefined && c.title !== block.title && <div className="text-slate-700">Renamed from “{c.title}”</div>}
+      {words && <div className="mt-1"><div className="text-[11px] font-semibold uppercase tracking-wide text-violet-700">Your words</div><div className="leading-relaxed">{words.map(line)}</div></div>}
+      {view && <div className="mt-1"><div className="text-[11px] font-semibold uppercase tracking-wide text-violet-700">What people see</div><div className="leading-relaxed">{view.map(line)}</div></div>}
+      {c.also?.map((a, i) => <div key={i} className="text-slate-700">{a}</div>)}
+      <div className="mt-2 flex gap-2">
+        <button onClick={onSeen} className="rounded-lg bg-white px-2.5 py-1 text-[12px] font-semibold text-violet-800 ring-1 ring-violet-200 hover:bg-violet-100" data-testid="seen">Got it</button>
+        {!c.added && (c.words !== undefined && c.words !== block.words) && <span className="self-center text-[11.5px] text-violet-700">Edit the words below if it’s not right.</span>}
+      </div>
+    </div>
+  )
+}
+
 export function BlockPanel({ project, block, building, onChange, onDelete, onBuild }: { project: Project; block: Block; building: boolean; onChange: (b: Block) => void; onDelete: () => void; onBuild: () => void }) {
   const k = kindInfo(block.kind)
   const Icon = k.icon
@@ -39,6 +62,10 @@ export function BlockPanel({ project, block, building, onChange, onDelete, onBui
   const titleRef = useRef<HTMLInputElement>(null)
   const [view, setView] = useState(block.view ?? '')
   useEffect(() => { setWords(block.words); setTitle(block.title); setView(block.view ?? '') }, [block.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Changed from elsewhere (the assistant): show it, so typing doesn't put the old words back
+  useEffect(() => { setWords(block.words) }, [block.words])
+  useEffect(() => { setTitle(block.title) }, [block.title])
+  useEffect(() => { setView(block.view ?? '') }, [block.view])
   // Save as the person types, without rebuilding anything
   useEffect(() => { const t = setTimeout(() => { if (words !== block.words || title !== block.title || view !== (block.view ?? '')) onChange({ ...block, words, title, view: view || undefined }) }, 350); return () => clearTimeout(t) }, [words, title, view]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!block.title || block.title === k.name) titleRef.current?.select() }, [block.id]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -58,6 +85,7 @@ export function BlockPanel({ project, block, building, onChange, onDelete, onBui
         <input ref={titleRef} value={title} onChange={(e) => setTitle(e.target.value)} className="mt-2 w-full rounded-lg px-1 text-[16px] font-semibold text-slate-900 outline-none hover:bg-slate-50 focus:bg-slate-50" placeholder="Name this step" />
       </div>
       <div className="min-h-0 flex-1 space-y-5 overflow-auto px-4 py-4">
+        {block.changed && <ChangedNote block={block} onSeen={() => { const { changed: _, ...b } = block; onChange(b) }} />}
         <div>
           <span className={label}>In your words</span>
           <textarea value={words} onChange={(e) => setWords(e.target.value)} placeholder={k.placeholder} className="min-h-[130px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px] leading-relaxed outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" data-testid="words" />
