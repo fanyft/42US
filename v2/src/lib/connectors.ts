@@ -12,12 +12,30 @@ import type { PageTool } from './claude'
 export interface Declared extends ToolUse {
   /** What the tool is for, in a few words, for the builder */
   purpose: string
+  /** The tool's input, used only if the connector can't describe itself */
+  schema?: Record<string, unknown>
 }
 
+const str = { type: 'string' }
+const strs = { type: 'array', items: str }
+
 export const DECLARED: Declared[] = [
-  { server: 'Parallel Search', tool: 'web_search', purpose: 'search the web' },
-  { server: 'Parallel Search', tool: 'web_fetch', purpose: 'read a web page' },
+  { server: 'Parallel Search', tool: 'web_search', purpose: 'search the web; results come with excerpts and their URLs', schema: { type: 'object', properties: { objective: str, search_queries: strs }, required: ['objective', 'search_queries'] } },
+  { server: 'Parallel Search', tool: 'web_fetch', purpose: 'read specific web pages (by URL) for one objective', schema: { type: 'object', properties: { urls: strs, objective: str }, required: ['urls'] } },
+  { server: 'Parallel Search', tool: 'web_research', purpose: 'research one question on the web and get a cited answer (slower, deeper)', schema: { type: 'object', properties: { input: str }, required: ['input'] } },
 ]
+
+/** Long tool results shortened evenly: every item kept, each long passage clipped */
+export function shorten(v: unknown, budget = 15000): string {
+  const whole = typeof v === 'string' ? v : JSON.stringify(v)
+  if (whole.length <= budget || typeof v === 'string') return whole.length <= budget ? whole : whole.slice(0, budget) + '…(cut)'
+  for (const max of [4000, 2000, 1000, 500, 250]) {
+    const clip = (x: unknown): unknown => typeof x === 'string' ? (x.length > max ? x.slice(0, max) + '…' : x) : Array.isArray(x) ? x.map(clip) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, clip(y)])) : x
+    const s = JSON.stringify(clip(v))
+    if (s.length <= budget) return s
+  }
+  return whole.slice(0, budget) + '…(cut)'
+}
 
 type CallResult = { payload?: unknown; content?: { type: string; text?: string }[] }
 type Mcp = {
@@ -116,7 +134,8 @@ export async function connectorTools(uses: ToolUse[], onCall?: (u: ToolUse, inpu
   if (perms) await perms.request(servers.map((s) => `mcp:${s}`)).catch(() => null)
   const out: PageTool[] = []
   for (const u of uses) {
-    let description = DECLARED.find((d) => d.server === u.server && d.tool === u.tool)?.purpose ?? u.tool
+    const known = DECLARED.find((d) => d.server === u.server && d.tool === u.tool)
+    let description = known?.purpose ?? u.tool
     let inputSchema: Record<string, unknown> | undefined
     try {
       const d = await mcp.describeTool(u.server, u.tool)
@@ -126,13 +145,13 @@ export async function connectorTools(uses: ToolUse[], onCall?: (u: ToolUse, inpu
     out.push({
       name: toolName(u),
       description: `${u.server}: ${description}`.slice(0, 1000),
-      inputSchema: inputSchema ?? { type: 'object', properties: { query: { type: 'string' } } },
+      inputSchema: inputSchema ?? known?.schema ?? { type: 'object', properties: { query: { type: 'string' } } },
       execute: async (input) => {
         onCall?.(u, input)
         try {
-          const r = await callConnector(u, input)
-          const s = typeof r === 'string' ? r : JSON.stringify(r)
-          return s.length > 15000 ? s.slice(0, 15000) + '…(cut)' : s
+          let r = await callConnector(u, input)
+          if (typeof r === 'string' && /^\s*[[{]/.test(r)) try { r = JSON.parse(r) } catch { /* plain text */ }
+          return shorten(r)
         } catch (e) {
           return `Error: ${(e as Error).message}`
         }
