@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronRight, CircleDashed, FlaskConical, Home, Hourglass, LayoutTemplate, Loader2, Maximize2, Minimize2, Play, Plus, RefreshCw, Sparkles, Square, Trash2, Wand2, XCircle } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronRight, CircleDashed, FlaskConical, Home, Hourglass, LayoutTemplate, Loader2, Maximize2, MessageSquarePlus, Minimize2, Play, Plus, RefreshCw, Sparkles, Square, Trash2, Wand2, XCircle } from 'lucide-react'
 import type { Answer, AppDesign, Block, FileRef, Pending, Project, Run, Screen, Section, SectionWidth, Source } from '../model'
 import { kindInfo } from '../blocks'
 import { advance, clearFrom, newRun, specsBasis } from '../engine/run'
@@ -13,6 +13,7 @@ import { DataForm, PersonForm, ReviewForm, SendForm, valueAt } from './Forms'
 import { EvidencePanel, type EvidenceTarget } from './Evidence'
 import { FileChip, Markdown, type ShowSource } from './Values'
 import { ACCENT, SectionView, type SectionCtx } from './Sections'
+import type { Looking } from './Assistant'
 
 /**
  * The app people use, made from the flowchart and Claude's design: its own home,
@@ -60,9 +61,13 @@ interface Props {
   onBuild: () => void
   onDesign: () => void
   onSamples: () => void
+  /** Tells the builder which run and screen are on view, for feedback */
+  onLook?: (l: Looking | undefined) => void
+  /** Opens the assistant to give feedback on what is on view */
+  onFeedback?: () => void
 }
 
-export default function AppView({ project, setProject, full, onFull, work, onBuild, onDesign, onSamples }: Props) {
+export default function AppView({ project, setProject, full, onFull, work, onBuild, onDesign, onSamples, onLook, onFeedback }: Props) {
   const design = project.app?.design
   const samples = project.app?.samples
   const [runs, setRuns] = useState<Run[]>([])
@@ -91,6 +96,8 @@ export default function AppView({ project, setProject, full, onFull, work, onBui
   const current = run ? top.find((b) => !run.steps[b.id] || run.steps[b.id].status === 'failed')?.id : undefined
   const screen = design?.screens.find((s) => s.id === screenId)
   const accent = ACCENT[design?.accent ?? 'indigo']
+  const screenTitle = screenId === 'home' ? undefined : screen?.title
+  useEffect(() => { onLook?.(run ? { run, screen: screenTitle } : undefined) }, [run?.id, run?.status, screenTitle]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------- running ---------- */
 
@@ -400,6 +407,7 @@ export default function AppView({ project, setProject, full, onFull, work, onBui
           </select>
         )}
         <span className="ml-auto" />
+        {onFeedback && <button onClick={onFeedback} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2 py-1 text-[12px] font-medium text-slate-600 hover:bg-slate-50" title="Tell Claude what should change, from what you see here" data-testid="app-feedback"><MessageSquarePlus size={13} /> Feedback</button>}
         {!full && <button onClick={() => onFull(true)} className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-slate-500 hover:bg-slate-100" data-testid="open-app"><Maximize2 size={13} /> Open app</button>}
         {full && <button onClick={() => onFull(false)} className="hidden items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-slate-500 hover:bg-slate-100 sm:inline-flex"><Minimize2 size={13} /> Back to Flowbuild</button>}
       </header>

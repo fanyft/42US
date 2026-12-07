@@ -6,7 +6,7 @@ import { KINDS, kindInfo } from './blocks'
 import Canvas, { DND, NODE_W, absPos } from './ui/Canvas'
 import { BlockPanel, ConnectorsNote, EdgePanel } from './ui/BlockPanel'
 import AppView from './ui/AppView'
-import Assistant from './ui/Assistant'
+import Assistant, { type Looking } from './ui/Assistant'
 import { blockState, buildProject } from './build/compile'
 import { draftFromProcedure, layout } from './build/draft'
 import { designApp, designState } from './build/design'
@@ -251,6 +251,9 @@ export default function App() {
   const [info, setInfo] = useState<string[]>()
   const [readyNote, setReadyNote] = useState(false)
   const [assistant, setAssistant] = useState(false)
+  // The run and screen on view in the app, so feedback can be about them
+  const [looking, setLooking] = useState<Looking>()
+  const [forgot, setForgot] = useState<string>()
   const abort = useRef<AbortController>(undefined)
   const latest = useRef(project)
   latest.current = project
@@ -362,7 +365,28 @@ export default function App() {
     setDrafting(false)
   }, [setProject])
 
-  if (full) return <AppView key={project.id} project={project} setProject={(p) => { latest.current = p; setProject(p) }} full onFull={setFull} work={work} onBuild={() => void buildAll()} onDesign={() => void design()} onSamples={() => void samples()} />
+  const seen = (full || tab === 'app') && looking && forgot !== looking.run.id + (looking.screen ?? '') ? looking : undefined
+  const assistantPanel = assistant && (
+    <Assistant
+      project={project}
+      getProject={() => latest.current}
+      setProject={(p) => { latest.current = p; setProject(p) }}
+      building={!!building || !!work}
+      onClose={() => setAssistant(false)}
+      onApplied={(p, andBuild) => { latest.current = p; setProject(p); if (andBuild) void buildAll() }}
+      looking={seen}
+      onForget={() => seen && setForgot(seen.run.id + (seen.screen ?? ''))}
+      top={full ? 0 : 52}
+    />
+  )
+  const feedback = () => { setForgot(undefined); setAssistant(true) }
+
+  if (full) return (
+    <>
+      <AppView key={project.id} project={project} setProject={(p) => { latest.current = p; setProject(p) }} full onFull={setFull} work={work} onBuild={() => void buildAll()} onDesign={() => void design()} onSamples={() => void samples()} onLook={setLooking} onFeedback={feedback} />
+      {assistantPanel}
+    </>
+  )
 
   return (
     <div className="flex h-full flex-col">
@@ -413,23 +437,14 @@ export default function App() {
           <button onClick={() => setInfo(undefined)} className="text-sky-700 hover:underline">Dismiss</button>
         </div>
       )}
-      {assistant && (
-        <Assistant
-          project={project}
-          getProject={() => latest.current}
-          setProject={(p) => { latest.current = p; setProject(p) }}
-          building={!!building || !!work}
-          onClose={() => setAssistant(false)}
-          onApplied={(p, andBuild) => { latest.current = p; setProject(p); if (andBuild) void buildAll() }}
-        />
-      )}
+      {assistantPanel}
       <div className="min-h-0 flex-1">
         {tab === 'design' ? (
           <ReactFlowProvider key={project.id}>
             <Designer project={project} setProject={setProject} building={building} onBuild={(only) => void build(only)} onDraft={(t) => void draft(t)} drafting={drafting} />
           </ReactFlowProvider>
         ) : (
-          <AppView key={project.id} project={project} setProject={(p) => { latest.current = p; setProject(p) }} full={false} onFull={setFull} work={work} onBuild={() => void buildAll()} onDesign={() => void design()} onSamples={() => void samples()} />
+          <AppView key={project.id} project={project} setProject={(p) => { latest.current = p; setProject(p) }} full={false} onFull={setFull} work={work} onBuild={() => void buildAll()} onDesign={() => void design()} onSamples={() => void samples()} onLook={setLooking} onFeedback={feedback} />
         )}
       </div>
     </div>

@@ -1,9 +1,11 @@
-import type { Block, BlockKind, Change, ChatMessage, Project } from '../model'
+import type { Block, BlockKind, Change, ChatMessage, Project, Run } from '../model'
 import { KINDS, kindInfo } from '../blocks'
 import { askJson } from '../lib/claude'
 import { clip, uid } from '../lib/util'
 import { byId, enclosing, valueNames } from '../engine/graph'
 import { buildOrder } from './compile'
+import { scopeOrder } from '../engine/graph'
+import { describeValue } from '../engine/values'
 
 /**
  * The assistant: the builder lists what's wrong or what they want, Claude proposes
@@ -55,7 +57,27 @@ function cleanChanges(v: unknown): Change[] {
   }).filter((c) => c.op !== 'add' || !!c.kind)
 }
 
-export async function askAssistant(p: Project, message: string, history: ChatMessage[], signal?: AbortSignal, revising?: ChatMessage): Promise<{ text: string; changes: Change[]; questions: string[] }> {
+/** A run as the auditor sees it in the app: what each step produced, for feedback on it */
+export async function seenText(p: Project, run: Run, screen?: string): Promise<string> {
+  const parts: string[] = [`${run.name}, ${run.test ? 'on the sample files' : 'on real files'}; ${run.status === 'done' ? 'finished' : run.status === 'waiting' ? `waiting: ${run.pending?.label ?? ''}` : run.status === 'failed' ? 'stopped with a problem' : 'in progress'}${screen ? `; they are on the “${screen}” screen` : ''}.`]
+  let budget = 40000
+  for (const b of scopeOrder(p, undefined)) {
+    const st = run.steps[b.id]
+    const failed = Object.values(run.steps).filter((s) => s.status === 'failed' && (s.blockId === b.id || p.blocks.find((x) => x.id === s.blockId)?.parent === b.id))
+    if (failed.length) parts.push(`“${b.title}” failed: ${failed.map((f) => f.error).join('; ')}`)
+    if (!st || st.status !== 'done') continue
+    if (st.chose) { parts.push(`“${b.title}” went to “${st.chose}”.`); continue }
+    if (!st.value || budget < 2000) continue
+    const d = await describeValue(`Result of “${b.title}”`, st.value, Math.min(12000, budget))
+    budget -= d.length
+    parts.push(d)
+  }
+  const c = p.app?.samples?.check
+  if (run.test && c?.runId === run.id) parts.push(`Check against the planted problems: ${c.results.map((r) => `${r.caught ? 'caught' : 'MISSED'}: ${r.problem}`).join('; ')}`)
+  return parts.join('\n\n')
+}
+
+export async function askAssistant(p: Project, message: string, history: ChatMessage[], signal?: AbortSignal, revising?: ChatMessage, seen?: string): Promise<{ text: string; changes: Change[]; questions: string[] }> {
   const check = p.app?.samples?.check
   const missed = check?.results.filter((r) => !r.caught) ?? []
   const convo = history.slice(-10).map((m) => `${m.role === 'you' ? 'Auditor' : 'You'}: ${clip(m.text, 1500)}${m.changes?.length ? `\n  (proposed ${m.changes.length} change${m.changes.length === 1 ? '' : 's'}; ${m.status === 'applied' ? 'applied' : m.status === 'discarded' ? 'not applied' : m.status === 'revised' ? 'replaced by a revised proposal' : 'not decided yet'})` : ''}`).join('\n')
@@ -69,7 +91,7 @@ ${p.procedure ? `The documented procedure it carries out (excerpt):\n${clip(p.pr
 The flowchart (ids in brackets; indented blocks are inside a For each box and repeat per item):
 ${flowListing(p)}
 ${missed.length ? `\nThe last try on sample files missed these planted problems:\n${missed.map((m) => `- ${m.problem}: ${m.how}`).join('\n')}${check?.other.length ? `\nOther problems in the results: ${check.other.join(' ')}` : ''}\n` : ''}
-${convo ? `The conversation so far:\n${convo}\n` : ''}
+${convo ? `The conversation so far:\n${convo}\n` : ''}${seen ? `\nThe auditor has been trying the app; what they are looking at (a run of the tool and its results):\n${clip(seen, 45000)}\n\nTheir feedback is about this run and how the app shows it. Trace each point to the block whose words produced it (a wrong result, a missed exception, a step that asked the wrong thing) or to what a screen shows, and fix those words — or what people see — so the next build does it right.\n` : ''}
 ${revising ? `Your last proposal, which the auditor has NOT applied:
 ${clip(JSON.stringify(revising.changes ?? []), 16000)}
 

@@ -437,5 +437,7 @@ export interface ChatMessage {
   status?: 'proposed' | 'applied' | 'discarded' | 'revised'
   /** What happened when the changes were applied */
   outcome?: string[]
+  /** What the person was looking at in the app when they wrote it */
+  about?: string
   at: number
 }
