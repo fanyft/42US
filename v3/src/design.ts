@@ -16,6 +16,7 @@ const kindOf = (v: unknown): Kind => (KIND_IDS.includes(v as Kind) ? (v as Kind)
 
 const PLATFORM_GUIDE: Record<Platform, string> = {
   unsure: 'They have not chosen where to build it. Pick what fits best for someone who may not code (usually a Claude Project with connectors for a person-driven task, an automation tool for something triggered by events, the API for high volume), say which in the summary and why, and write the build notes for it.',
+  skill: 'They will package it as an Agent Skill: a folder with SKILL.md (YAML frontmatter with a name and a description of what it does and when to use it; the body is the procedure Claude follows), scripts/ with Python that Claude runs for exact or mechanical work (parsing files, validating, writing to a database), references/ with knowledge Claude reads when it needs it (which fields to extract for each kind of document, a database schema, rules, examples), and assets/ for templates. Claude itself does the AI steps by following SKILL.md, so the AI steps’ prompts become sections of SKILL.md or reference files. Code steps become scripts.',
   'claude-app': 'They will build it in the Claude app with no code: a Project holds the standing instructions (the system prompt) and reference files; connectors reach their systems (email, drive, CRM, web search); skills package a repeatable procedure; a person starts each run with a message and files. Steps that need exact logic can be done by Claude running code in the conversation (code execution / analysis), or by a skill with a script.',
   api: 'They will build it in code calling the Claude API: system prompt + user message per AI step, structured outputs (JSON) between steps, tool use for lookups, ordinary code for exact rules, and a queue or script to run it.',
   agent: 'They will build it as an agent (Claude Code or the Claude Agent SDK): one agent with tools and skills working through the task, subagents for focused jobs, hooks for checks, files for state. Map each AI step to the agent, a subagent, or a skill.',
@@ -32,12 +33,21 @@ export function flowText(bp: Blueprint): string {
     return `[${s.id}] ${k} “${s.title}”${s.inside ? ` (inside ${s.inside})` : ''}: ${s.does}${io ? ` (${io})` : ''}${s.detail ? `\n    detail: ${clip(s.detail, 500)}` : ''}${s.prompt ? `\n    prompt asks for: ${clip(s.prompt.output, 300)}` : ''}`
   })
   const links = bp.links.map((l) => `${l.from} → ${l.to}${l.label ? ` [${l.label}]` : ''}`)
-  return `Steps:\n${lines.join('\n')}\nArrows:\n${links.join('\n') || '(none)'}`
+  const files = (bp.files ?? []).map((f) => `${f.path} (${f.yours ? 'their own file' : f.role}${f.step ? `, for ${f.step}` : ''}): ${clip(f.about, 200)}`)
+  return `Steps:\n${lines.join('\n')}\nArrows:\n${links.join('\n') || '(none)'}${files.length ? `\nPackage files:\n${files.join('\n')}` : ''}`
 }
 
-function briefText(bp: Blueprint): string {
+/** The person's own files, as context: each clipped so several fit */
+export function yoursText(bp: Blueprint, budget = 40000): string {
+  const mine = (bp.files ?? []).filter((f) => f.yours && f.content)
+  if (!mine.length) return ''
+  const each = Math.max(3000, Math.floor(budget / mine.length))
+  return `\nThey added these files of their own. Design around them: use what they define (fields, schemas, rules, examples) rather than inventing your own, and refer to them by path. They go into the package as they are.\n${mine.map((f) => `--- ${f.path}${f.about ? ` (${f.about})` : ''} ---\n${clip(f.content!, each)}`).join('\n')}\n`
+}
+
+export function briefText(bp: Blueprint): string {
   const answered = (bp.questions ?? []).filter((q) => q.answer?.trim())
-  return `What they want the AI to do, in their words:\n"""\n${bp.brief.trim()}\n"""\n${answered.length ? `\nTheir answers to your questions:\n${answered.map((q) => `- ${q.q} → ${q.answer}`).join('\n')}\n` : ''}\nWhere they’ll build it: ${platformName(bp.platform)}. ${PLATFORM_GUIDE[bp.platform]}`
+  return `What they want the AI to do, in their words:\n"""\n${bp.brief.trim()}\n"""\n${answered.length ? `\nTheir answers to your questions:\n${answered.map((q) => `- ${q.q} → ${q.answer}`).join('\n')}\n` : ''}${yoursText(bp)}\nWhere they’ll build it: ${platformName(bp.platform)}. ${PLATFORM_GUIDE[bp.platform]}`
 }
 
 /* ---------------- 1. What's unclear ---------------- */
@@ -70,6 +80,8 @@ const DESIGN_RULES = `How to design it:
 - Name each step’s inputs and outputs in snake_case. An AI step’s inputs become its prompt’s variables, so they must be outputs of earlier steps or the flow’s inputs.
 - A Decision step’s outgoing arrows carry labels (the paths).
 - For each: steps that repeat per item have "inside" set to the loop’s ref. Arrows go loop → first step inside → … → last step inside → the step after the loop.
+- Code that has to be written (parsing a file type, validating against a schema, writing to a database, calling an API) is a Rule/code step; each will get a script. Say in its detail what the script takes and gives back.
+- Knowledge the AI needs that would otherwise be guessed — which fields to extract for each kind of document, a database schema, a policy, a style guide, worked examples — belongs in a reference file. Say in the AI step’s detail which reference it reads (or the person’s own file, if they gave one).
 - Usually 5–14 steps. Keep titles to 2–5 words.
 
 Kinds: ${KINDS.map((k) => `"${k.kind}" (${k.name}: ${k.about})`).join('; ')}.`
@@ -137,6 +149,7 @@ Answer in JSON: {"name": "2–4 words", "summary": "…", "steps": [{"ref": "s1"
 
 const PROMPT_LABELS: Record<Platform, string> = {
   unsure: 'system prompt',
+  skill: 'SKILL.md (the procedure Claude follows) or a reference file it reads',
   'claude-app': 'Project instructions (or the skill’s instructions)',
   api: 'system prompt',
   agent: 'system prompt (or the subagent’s / skill’s instructions)',
@@ -270,6 +283,7 @@ Changes you can propose (refer to steps by their [id]; new steps get a "ref" lik
 - {"op":"remove","step":"id"}
 - {"op":"connect","from":"id","to":"id","label":"for a Decision's path"} / {"op":"disconnect","from":"id","to":"id"}
 - {"op":"prompt","step":"id","text":"what to change in that AI step’s prompt"} — the prompt is then rewritten with that note. Added AI steps get a prompt written automatically; edited AI steps get theirs updated.
+- {"op":"file","path":"scripts/x.py","text":"what to change in that file, or what a new file should contain"} — the file is (re)written with that note. Use it for scripts, reference files, SKILL.md, tests.
 - {"op":"rename","text":"…"}, {"op":"summary","text":"…"}, {"op":"plan","items":["…"]}, {"op":"risks","items":["…"]}
 Each change has a "why" (a few words). When you add a step between two others, remove the old arrow and connect through the new one.
 
@@ -288,6 +302,7 @@ export function describeChange(bp: Blueprint, c: Change, names: Map<string, stri
     case 'connect': return `Arrow from ${name(c.from)} to ${name(c.to)}${c.label ? ` (“${c.label}”)` : ''}`
     case 'disconnect': return `Remove the arrow from ${name(c.from)} to ${name(c.to)}`
     case 'prompt': return `Rewrite the prompt of ${name(c.step)}: ${c.text ?? ''}`
+    case 'file': return `${(bp.files ?? []).some((f) => f.path === c.path) ? 'Rewrite' : 'Add'} ${c.path ?? 'a file'}: ${c.text ?? ''}`
     case 'rename': return `Rename to “${c.text ?? ''}”`
     case 'summary': return 'Update the summary'
     case 'plan': return 'Update the build plan'
@@ -297,8 +312,9 @@ export function describeChange(bp: Blueprint, c: Change, names: Map<string, stri
 }
 
 /** Applies changes in order. Returns the AI steps whose prompts need (re)writing, with a note */
-export function applyChanges(bp0: Blueprint, changes: Change[]): { bp: Blueprint; done: string[]; skipped: string[]; rewrite: Map<string, string> } {
-  let bp: Blueprint = { ...bp0, steps: bp0.steps.map(({ changed: _, ...s }) => ({ ...s })), links: [...bp0.links] }
+export function applyChanges(bp0: Blueprint, changes: Change[]): { bp: Blueprint; done: string[]; skipped: string[]; rewrite: Map<string, string>; rewriteFiles: Map<string, string> } {
+  let bp: Blueprint = { ...bp0, steps: bp0.steps.map(({ changed: _, ...s }) => ({ ...s })), links: [...bp0.links], files: (bp0.files ?? []).map(({ changed: _, ...f }) => ({ ...f })) }
+  const rewriteFiles = new Map<string, string>()
   const refs = new Map<string, string>()
   const names = new Map<string, string>()
   const id = (x?: string) => (x ? refs.get(x) ?? (bp.steps.some((s) => s.id === x) ? x : undefined) : undefined)
@@ -368,6 +384,19 @@ export function applyChanges(bp0: Blueprint, changes: Change[]): { bp: Blueprint
           s.changed ??= 'changed'
           break
         }
+        case 'file': {
+          const path = str(c.path, 160).replace(/^\/+/, '')
+          if (!path) throw new Error('no path given')
+          let f = bp.files!.find((x) => x.path === path)
+          if (f?.yours) throw new Error('that’s your own file; edit it yourself')
+          if (!f) {
+            f = { id: uid('f'), path, role: roleOf(path), about: str(c.text, 600), ...(get(c.step) ? { step: get(c.step)!.id } : {}) }
+            bp.files!.push(f)
+          }
+          f.changed = true
+          rewriteFiles.set(f.id, [rewriteFiles.get(f.id), c.text].filter(Boolean).join(' '))
+          break
+        }
         case 'rename': if (!c.text?.trim()) throw new Error('no name given'); bp = { ...bp, name: str(c.text, 60) }; break
         case 'summary': bp = { ...bp, summary: str(c.text, 1500) }; break
         case 'plan': bp = { ...bp, plan: strs(c.items, 14).map((text) => ({ text, done: bp.plan?.find((p) => p.text === text)?.done })) }; break
@@ -383,7 +412,20 @@ export function applyChanges(bp0: Blueprint, changes: Change[]): { bp: Blueprint
     // Steps added or removed: lay it out again. Only arrows changed: keep where things are
     if (bp.steps.length !== bp0.steps.length || bp.steps.some((s) => s.changed === 'added')) bp = layout(bp)
   }
-  return { bp: { ...bp, updatedAt: Date.now() }, done, skipped, rewrite }
+  return { bp: { ...bp, updatedAt: Date.now() }, done, skipped, rewrite, rewriteFiles }
+}
+
+/** What kind of file a path is */
+export function roleOf(path: string): import('./model').FileRole {
+  const p = path.toLowerCase()
+  if (/(^|\/)skill\.md$/.test(p)) return 'skill'
+  if (/(^|\/)readme(\.md)?$/.test(p)) return 'readme'
+  if (/(^|\/)tests?\/|test_[^/]+\.py$/.test(p)) return 'test'
+  if (/\.(py|js|ts|sh|sql)$/.test(p)) return 'script'
+  if (/(^|\/)prompts?\//.test(p)) return 'prompt'
+  if (/(requirements\.txt|\.toml|\.ya?ml|\.ini|\.cfg|\.env\.example)$/.test(p)) return 'config'
+  if (/(^|\/)(examples?|assets)\//.test(p)) return 'example'
+  return 'reference'
 }
 
 /* ---------------- 6. Export ---------------- */
@@ -442,6 +484,7 @@ export function toMarkdown(bp: Blueprint): string {
       if (p.why.length) out.push('**Why it’s written this way:**', '', ...p.why.map((w) => `- ${w}`), '')
     }
   })
+  if (bp.files?.length) out.push('## The package', '', ...[...bp.files].sort((a, b) => a.path.localeCompare(b.path)).map((f) => `- \`${f.path}\` — ${f.yours ? '(your file) ' : ''}${f.about}`), '')
   if (bp.plan?.length) out.push('## Build plan', '', ...bp.plan.map((p) => `- [${p.done ? 'x' : ' '}] ${p.text}`), '')
   if (bp.risks?.length) out.push('## Risks and decisions', '', ...bp.risks.map((r) => `- ${r}`), '')
   return out.join('\n')

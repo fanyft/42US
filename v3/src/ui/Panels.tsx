@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowRight, Check, CheckSquare, Download, FileJson, FileText, ListChecks, Loader2, MessageSquare, Send, ShieldAlert, Sparkles, Square, Upload, X } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Check, CheckSquare, Download, FileJson, FileText, ListChecks, Loader2, MessageSquare, Package, Send, ShieldAlert, Sparkles, Square, Upload, X } from 'lucide-react'
 import type { Blueprint, ChatMessage, Platform, Question } from '../model'
 import { PLATFORMS } from '../model'
 import { KINDS } from '../kinds'
@@ -9,8 +9,8 @@ import { CopyButton } from './StepPanel'
 /* ---------------- files out ---------------- */
 
 type DownloadsApi = { save: (r: { filename: string; data: Blob }) => Promise<unknown> }
-export async function saveFile(name: string, text: string, type: string): Promise<void> {
-  const blob = new Blob([text], { type })
+export async function saveFile(name: string, data: string | Uint8Array, type: string): Promise<void> {
+  const blob = new Blob([typeof data === 'string' ? data : new Uint8Array(data)], { type })
   const host = (window as unknown as { claude?: { use?: (n: string) => Promise<unknown> } }).claude
   const api = host?.use ? ((await host.use('downloads').catch(() => null)) as DownloadsApi | null) : null
   if (api) { try { await api.save({ filename: name, data: blob }); return } catch { return } }
@@ -24,7 +24,7 @@ const fileName = (bp: Blueprint, ext: string) => `${bp.name.replace(/[^\w\- ]+/g
 
 /* ---------------- overview ---------------- */
 
-export function Overview({ bp, onChange, onSelect }: { bp: Blueprint; onChange: (b: Blueprint) => void; onSelect: (id: string) => void }) {
+export function Overview({ bp, onChange, onSelect, onPackage }: { bp: Blueprint; onChange: (b: Blueprint) => void; onSelect: (id: string) => void; onPackage: () => void }) {
   const ai = bp.steps.filter((s) => s.kind === 'ai')
   const done = bp.plan?.filter((p) => p.done).length ?? 0
   const md = toMarkdown(bp)
@@ -39,7 +39,13 @@ export function Overview({ bp, onChange, onSelect }: { bp: Blueprint; onChange: 
         <CopyButton text={md} label="Copy as Markdown" testid="copy-md" />
         <button onClick={() => void saveFile(fileName(bp, 'json'), JSON.stringify({ flowbuild: 3, blueprint: { ...bp, chat: undefined } }, null, 1), 'application/json')} className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"><FileJson size={12} /> Save to open later</button>
       </div>
-      <p className="mt-1.5 text-[11.5px] text-slate-400">The build spec has the flowchart (as Mermaid), every step, every prompt, the plan and the risks.</p>
+      <p className="mt-1.5 text-[11.5px] text-slate-400">The build spec has the flowchart (as Mermaid), every step, every prompt, the package’s files, the plan and the risks.</p>
+
+      <button onClick={onPackage} className="mt-5 flex w-full items-center gap-3 rounded-2xl bg-indigo-50/70 px-3 py-2.5 text-left ring-1 ring-indigo-200 hover:bg-indigo-50" data-testid="open-package">
+        <Package size={18} className="shrink-0 text-indigo-600" />
+        <span className="flex-1"><span className="block text-[13px] font-semibold text-indigo-950">The package{bp.files?.length ? ` · ${bp.files.length} files` : ''}</span><span className="block text-[12px] text-indigo-800/80">{bp.files?.some((f) => !f.yours) ? 'Instructions, scripts, reference files and tests, ready to download' : 'Build the scripts, reference files and instructions'}</span></span>
+        <ArrowRight size={14} className="text-indigo-400" />
+      </button>
 
       <section className="mt-5">
         <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[.06em] text-slate-500"><Sparkles size={12} /> The prompts · {ai.length}</div>
@@ -86,13 +92,14 @@ export function Overview({ bp, onChange, onSelect }: { bp: Blueprint; onChange: 
 /* ---------------- start ---------------- */
 
 const EXAMPLES = [
+  { label: 'Documents → SQLite skill', text: 'A skill that takes business documents (PDF or Word: invoices, receipts, purchase orders, contracts), works out what kind of document each one is, extracts the right fields for that kind of document, checks them, and loads them into a SQLite database with one table per document type. Anything it isn’t sure about should be flagged for me to confirm rather than guessed.', platform: 'skill' as const },
   { label: 'Vouch invoices', text: 'I want the AI to vouch a sample of expense transactions to their supporting invoices. I give it the list of selections (Excel) and a folder of invoice PDFs. For each selection it finds the invoice, checks the vendor, date and amount agree, and flags differences. I review the exceptions and get a workpaper I can file.' },
   { label: 'Triage support email', text: 'Read incoming customer support emails, work out what the customer needs and how urgent it is, draft a reply using our help-centre articles, and route anything about refunds over $200 or legal threats to a person. Log every email in a spreadsheet.' },
   { label: 'Review contracts', text: 'Review supplier contracts against our standard terms: find the payment terms, liability cap, termination, auto-renewal and data-protection clauses, compare each to our playbook, and give legal a one-page summary with the risky clauses highlighted and suggested redlines.' },
   { label: 'Research competitors', text: 'Every Monday, research what our five main competitors announced last week (pricing, product launches, hires, funding) from the web, and send the sales team a short briefing with links and what it means for us.' },
 ]
 
-export function Start({ bp, onChange, onAsk, onDesign, busy, error, recent, onOpen, onExample, onImport }: { bp: Blueprint; onChange: (b: Blueprint) => void; onAsk: () => void; onDesign: () => void; busy: boolean; error?: string; recent: Blueprint[]; onOpen: (id: string) => void; onExample: () => void; onImport: (text: string) => void }) {
+export function Start({ bp, files, onChange, onAsk, onDesign, busy, error, recent, onOpen, onExample, onImport }: { bp: Blueprint; files: React.ReactNode; onChange: (b: Blueprint) => void; onAsk: () => void; onDesign: () => void; busy: boolean; error?: string; recent: Blueprint[]; onOpen: (id: string) => void; onExample: () => void; onImport: (text: string) => void }) {
   const others = recent.filter((r) => r.id !== bp.id && r.stage !== 'brief').slice(0, 6)
   return (
     <div className="h-full overflow-auto px-4 py-8 sm:py-12">
@@ -102,8 +109,9 @@ export function Start({ bp, onChange, onAsk, onDesign, busy, error, recent, onOp
         <textarea value={bp.brief} onChange={(e) => onChange({ ...bp, brief: e.target.value })} autoFocus placeholder="e.g. Read every new supplier invoice that arrives in our AP inbox, pull out the vendor, amount and due date, match it to the purchase order, and flag anything that doesn’t match for the AP lead to approve…" className="mt-4 min-h-[180px] w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-[14.5px] leading-relaxed shadow-card outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100" data-testid="brief" />
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px]">
           <span className="text-slate-400">Try:</span>
-          {EXAMPLES.map((e) => <button key={e.label} onClick={() => onChange({ ...bp, brief: e.text })} className="rounded-full bg-white px-2.5 py-1 font-medium text-slate-600 ring-1 ring-slate-200 hover:ring-indigo-300">{e.label}</button>)}
+          {EXAMPLES.map((e) => <button key={e.label} onClick={() => onChange({ ...bp, brief: e.text, ...('platform' in e ? { platform: e.platform } : {}) })} className="rounded-full bg-white px-2.5 py-1 font-medium text-slate-600 ring-1 ring-slate-200 hover:ring-indigo-300">{e.label}</button>)}
         </div>
+        <div className="mt-5">{files}</div>
         <div className="mt-5">
           <div className="mb-1.5 text-[12px] font-semibold uppercase tracking-[.06em] text-slate-500">Where will you build it?</div>
           <div className="grid gap-1.5 sm:grid-cols-2">

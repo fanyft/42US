@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, FlaskConical, Lightbulb, Loader2, Play, RefreshCw, Sparkles, Undo2, Wand2, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, FileCode2, FlaskConical, Lightbulb, Loader2, Play, RefreshCw, Sparkles, Undo2, Wand2, X } from 'lucide-react'
 import type { Blueprint, Prompt, Step } from '../model'
 import { KINDS, kindInfo } from '../kinds'
 import { fill, improvePrompt, makeInput, tryPrompt } from '../design'
@@ -154,7 +154,8 @@ function Improve({ bp, step, onChange }: { bp: Blueprint; step: Step; onChange: 
   )
 }
 
-export default function StepPanel({ bp, step, onChange, onClose, onWrite }: { bp: Blueprint; step: Step; onChange: (s: Step) => void; onClose: () => void; onWrite: () => void }) {
+export default function StepPanel({ bp, step, onChange, onClose, onWrite, onOpenFile, onAddScript }: { bp: Blueprint; step: Step; onChange: (s: Step) => void; onClose: () => void; onWrite: () => void; onOpenFile: (id: string) => void; onAddScript: () => void }) {
+  const files = (bp.files ?? []).filter((f) => f.step === step.id)
   const k = kindInfo(step.kind)
   const Icon = k.icon
   const p = step.prompt
@@ -199,6 +200,14 @@ export default function StepPanel({ bp, step, onChange, onClose, onWrite }: { bp
           <span className={label}>How to build it</span>
           <Area value={step.build ?? ''} onChange={(v) => onChange({ ...step, build: v })} testid="step-build" placeholder="—" />
         </div>
+
+        {(files.length > 0 || step.kind === 'code' || step.kind === 'tool') && (
+          <div data-testid="step-files">
+            <span className={label}>Files for this step</span>
+            {files.length > 0 && <ul className="space-y-1">{files.map((f) => <li key={f.id}><button onClick={() => onOpenFile(f.id)} className="flex w-full items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-left text-[12.5px] ring-1 ring-slate-200 hover:ring-indigo-300"><FileCode2 size={13} className="text-slate-500" /><code className="flex-1 truncate text-slate-800">{f.path}</code>{f.writing && <Loader2 size={12} className="animate-spin text-violet-500" />}</button></li>)}</ul>}
+            {(step.kind === 'code' || step.kind === 'tool') && !files.some((f) => f.role === 'script') && <button onClick={onAddScript} className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-[12.5px] font-medium text-slate-700 ring-1 ring-slate-200 hover:ring-indigo-300" data-testid="add-script"><FileCode2 size={13} /> Write a script for this step</button>}
+          </div>
+        )}
 
         {step.kind === 'ai' && (
           <div className="space-y-3 border-t border-slate-100 pt-4" data-testid="prompt">

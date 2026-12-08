@@ -48,4 +48,4 @@ fake.json = async (input) => {
   }
   return {}
 }
-window.claude = { use: async (n) => (n === 'sample' ? fake : n === 'downloads' ? { save: async (r) => { window.__saved = r.filename; window.__savedText = await r.data.text(); return {} } } : null) }
+window.claude = { use: async (n) => (n === 'sample' ? fake : n === 'downloads' ? { save: async (r) => { window.__saved = r.filename; window.__savedText = r.filename.endsWith('.zip') ? new TextDecoder('latin1').decode(await r.data.arrayBuffer()) : await r.data.text(); return {} } } : null) }

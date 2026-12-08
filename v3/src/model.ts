@@ -5,7 +5,7 @@
 
 export type Kind = 'input' | 'ai' | 'tool' | 'code' | 'branch' | 'human' | 'loop' | 'output'
 
-export type Platform = 'unsure' | 'claude-app' | 'api' | 'agent' | 'nocode'
+export type Platform = 'unsure' | 'skill' | 'claude-app' | 'api' | 'agent' | 'nocode'
 
 export interface Variable {
   name: string
@@ -66,6 +66,29 @@ export interface Step {
   y: number
 }
 
+export type FileRole = 'skill' | 'script' | 'reference' | 'prompt' | 'test' | 'config' | 'readme' | 'example' | 'yours'
+
+/** One file of the package to build */
+export interface PackageFile {
+  id: string
+  /** Where it sits in the package, e.g. scripts/extract_fields.py */
+  path: string
+  role: FileRole
+  /** What it is for, specifically */
+  about: string
+  /** The step it implements or serves */
+  step?: string
+  content?: string
+  writing?: boolean
+  error?: string
+  /** The person's own file (uploaded), kept as it is */
+  yours?: boolean
+  /** Edited by hand since it was written: not replaced when the package is updated */
+  edited?: boolean
+  /** Changed by the assistant, until looked at */
+  changed?: boolean
+}
+
 export interface Link {
   id: string
   from: string
@@ -86,7 +109,9 @@ export interface PlanItem {
 }
 
 export interface Change {
-  op: 'add' | 'edit' | 'remove' | 'connect' | 'disconnect' | 'prompt' | 'rename' | 'summary' | 'plan' | 'risks'
+  op: 'add' | 'edit' | 'remove' | 'connect' | 'disconnect' | 'prompt' | 'file' | 'rename' | 'summary' | 'plan' | 'risks'
+  /** For 'file': the file's path in the package */
+  path?: string
   ref?: string
   step?: string
   kind?: Kind
@@ -130,6 +155,10 @@ export interface Blueprint {
   plan?: PlanItem[]
   risks?: string[]
   chat?: ChatMessage[]
+  /** The package: scripts, references, instructions, tests; plus the person's own files */
+  files?: PackageFile[]
+  /** What the package was written from, to tell when the design has moved on */
+  packageBasis?: string
   /** Something went wrong while designing */
   error?: string
   createdAt: number
@@ -138,7 +167,8 @@ export interface Blueprint {
 
 export const PLATFORMS: { id: Platform; name: string; hint: string }[] = [
   { id: 'unsure', name: 'Not sure yet', hint: 'Claude picks what fits and says why' },
-  { id: 'claude-app', name: 'Claude app (Projects, skills, connectors)', hint: 'No code: project instructions, files, connectors' },
+  { id: 'skill', name: 'A Claude skill', hint: 'SKILL.md with Python scripts and reference files' },
+  { id: 'claude-app', name: 'Claude app (Projects, connectors)', hint: 'No code: project instructions, files, connectors' },
   { id: 'api', name: 'Claude API, in code', hint: 'A script or service calling the API' },
   { id: 'agent', name: 'An agent (Claude Code, Agent SDK)', hint: 'Claude with tools working through a task' },
   { id: 'nocode', name: 'Automation tool (Zapier, Make, n8n, Power Automate)', hint: 'Triggers and AI steps wired together' },
